@@ -1,3 +1,9 @@
+# [4.1.1]
+
+* A device whose LED count changes while OpenRGB runs, for example after editing a device specific
+  setting such as a segment count, is picked up right away instead of keeping the LEDs beyond the
+  previous count dark until the next restart.
+
 # [4.1.0]
 
 * Settings are stored in OpenRGB profiles: saving a profile captures the ambient setup, and

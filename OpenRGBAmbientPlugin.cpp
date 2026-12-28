@@ -277,10 +277,23 @@ void OpenRGBAmbientPlugin::updateProcessors()
         if (!settings->isControllerSelected(controller->GetLocation()))
             continue;
 
-        // Zone resizes are only signalled to the controller's own callbacks, not to plugins.
+        // Reshaping a device - a zone resize, or device specific settings such as a segment count -
+        // is only signaled to the controller's own callbacks, not to plugins. Without a rebuild the
+        // processors keep writing the old LED count, leaving the added LEDs dark.
         controller->RegisterUpdateCallback([](void *settings, unsigned int reason, void *) {
-            if (reason == RGBCONTROLLER_UPDATE_REASON_CONFIGUREZONE || reason == RGBCONTROLLER_UPDATE_REASON_CONFIGUREDEVICE)
-                QMetaObject::invokeMethod(static_cast<Settings *>(settings), &Settings::settingsChanged, Qt::QueuedConnection);
+            switch (reason)
+            {
+                case RGBCONTROLLER_UPDATE_REASON_CONFIGUREZONE:
+                case RGBCONTROLLER_UPDATE_REASON_CONFIGUREDEVICE:
+                case RGBCONTROLLER_UPDATE_REASON_SETDEVICESPECIFICCONFIGURATION:
+                case RGBCONTROLLER_UPDATE_REASON_SETDEVICESPECIFICZONECONFIGURATION:
+                case RGBCONTROLLER_UPDATE_REASON_DEVICE_CHANGED:
+                    QMetaObject::invokeMethod(static_cast<Settings *>(settings), &Settings::settingsChanged, Qt::QueuedConnection);
+                    break;
+
+                default:
+                    break;
+            }
         }, settings);
 
         const auto colorFactors = colorFactorsFor(controller->GetLocation());

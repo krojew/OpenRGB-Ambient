@@ -1,5 +1,10 @@
 # [4.1.0]
 
+* Settings are stored in OpenRGB profiles: saving a profile captures the ambient setup, and
+  loading one applies it.
+* The configuration moved to a JSON file in the OpenRGB plugin settings folder. Settings written
+  by earlier versions are carried over on first start and the file they came from is kept as a
+  backup.
 * Cool white LED compensation is now set per device instead of globally.
 * Correct colors on HDR displays, unaffected by the Windows SDR content brightness setting.
 * Only the sampled screen edges are read back from the GPU, lowering capture cost.

@@ -1,77 +1,229 @@
+#include <algorithm>
+#include <fstream>
+#include <system_error>
+
+#include <QSettings>
+#include <QStringList>
+#include <QTimer>
+#include <QVariantHash>
+#include <QVariantList>
+
 #include "ColorConversion.h"
 
 #include "Settings.h"
 
-QString Settings::SELECTED_CONTROLLERS_KEY = "SelectedControllers"; // NOLINT(cert-err58-cpp)
-QString Settings::CONTROLLER_REGIONS_KEY = "ControllerRegions"; // NOLINT(cert-err58-cpp)
-QString Settings::COOL_WHITE_COMPENSATION_KEY = "CoolWhiteCompensation"; // NOLINT(cert-err58-cpp)
-QString Settings::COOL_WHITE_LOCATIONS_KEY = "CoolWhiteCompensationLocations"; // NOLINT(cert-err58-cpp)
-QString Settings::COLOR_TEMPERATURE_KEY = "ColorTemperature"; // NOLINT(cert-err58-cpp)
-QString Settings::SMOOTHING_KEY = "Smoothing"; // NOLINT(cert-err58-cpp)
-QString Settings::SMOOTHING_WEIGHT_KEY = "SmoothingWeight"; // NOLINT(cert-err58-cpp)
-
-QString Settings::TOP_SUFFIX = "_Top"; // NOLINT(cert-err58-cpp)
-QString Settings::BOTTOM_SUFFIX = "_Bottom"; // NOLINT(cert-err58-cpp)
-QString Settings::LEFT_SUFFIX = "_Left"; // NOLINT(cert-err58-cpp)
-QString Settings::RIGHT_SUFFIX = "_Right"; // NOLINT(cert-err58-cpp)
-QString Settings::ZONE_MAPPINGS_KEY   = "ZoneMappings"; // NOLINT(cert-err58-cpp)
-QString Settings::DISABLED_ZONES_KEY         = "DisabledZones";        // NOLINT(cert-err58-cpp)
-QString Settings::ZONE_MAPPING_LOCATIONS_KEY = "ZoneMappingLocations"; // NOLINT(cert-err58-cpp)
-QString Settings::MONITOR_ADAPTER_KEY    = "MonitorAdapter";    // NOLINT(cert-err58-cpp)
-QString Settings::MONITOR_OUTPUT_KEY     = "MonitorOutput";     // NOLINT(cert-err58-cpp)
-QString Settings::COLOR_CORRECTION_ENABLED_KEY = "ColorCorrectionEnabled"; // NOLINT(cert-err58-cpp)
-QString Settings::SATURATION_BOOST_KEY   = "SaturationBoost";  // NOLINT(cert-err58-cpp)
-QString Settings::WALL_COLOR_KEY         = "WallColor";         // NOLINT(cert-err58-cpp)
-QString Settings::BRIGHTNESS_ENABLED_KEY = "BrightnessEnabled"; // NOLINT(cert-err58-cpp)
-QString Settings::BRIGHTNESS_VALUE_KEY   = "BrightnessValue";   // NOLINT(cert-err58-cpp)
-
-Settings::Settings(const QString &file, QObject *parent)
-    : QObject{parent}
-    , settings{file, QSettings::IniFormat}
+namespace
 {
-    const auto selectedList = settings.value(SELECTED_CONTROLLERS_KEY).toStringList();
-    for (const auto &selected : selectedList)
-        selectedControllers.insert(selected.toStdString());
+    // Stamped on every document so a later version can tell which layout it is reading. Absent and
+    // unknown keys already fall back to their defaults, so version 1 needs no conversion.
+    constexpr int SETTINGS_VERSION = 1;
 
-    fillRegions(topRegions, settings.value(CONTROLLER_REGIONS_KEY + TOP_SUFFIX).toHash());
-    fillRegions(bottomRegions, settings.value(CONTROLLER_REGIONS_KEY + BOTTOM_SUFFIX).toHash());
-    fillRegions(leftRegions, settings.value(CONTROLLER_REGIONS_KEY + LEFT_SUFFIX).toHash());
-    fillRegions(rightRegions, settings.value(CONTROLLER_REGIONS_KEY + RIGHT_SUFFIX).toHash());
+    // Writes are coalesced, so dragging a slider does not rewrite the file once per step.
+    constexpr int SAVE_DELAY_MS = 250;
 
-    fillZoneParts(zoneParts, settings.value(ZONE_MAPPINGS_KEY).toHash());
+    // Upper end of the saturation control.
+    constexpr float MAX_SATURATION_BOOST = 3.0f;
 
-    const auto disabledList = settings.value(DISABLED_ZONES_KEY).toStringList();
-    for (const auto &key : disabledList)
-        disabledZones.insert(key.toStdString());
+    constexpr auto SETTINGS_FILE_NAME = "OpenRGBAmbientPlugin.json";
+    constexpr auto LEGACY_FILE_NAME = "OpenRGBAmbientPlugin.ini";
 
-    const auto zoneModeList = settings.value(ZONE_MAPPING_LOCATIONS_KEY).toStringList();
-    for (const auto &loc : zoneModeList)
-        zoneMappingLocations.insert(loc.toStdString());
+    constexpr auto VERSION_KEY = "version";
+    constexpr auto SELECTED_CONTROLLERS_KEY = "selected_controllers";
+    constexpr auto DISABLED_ZONES_KEY = "disabled_zones";
+    constexpr auto ZONE_MAPPING_LOCATIONS_KEY = "zone_mapping_locations";
+    constexpr auto COOL_WHITE_LOCATIONS_KEY = "cool_white_locations";
+    constexpr auto REGIONS_KEY = "regions";
+    constexpr auto ZONE_MAPPINGS_KEY = "zone_mappings";
+    constexpr auto MONITOR_ADAPTER_KEY = "monitor_adapter";
+    constexpr auto MONITOR_OUTPUT_KEY = "monitor_output";
+    constexpr auto COLOR_TEMPERATURE_KEY = "color_temperature";
+    constexpr auto SMOOTHING_KEY = "smoothing";
+    constexpr auto SMOOTHING_WEIGHT_KEY = "smoothing_weight";
+    constexpr auto COLOR_CORRECTION_ENABLED_KEY = "color_correction_enabled";
+    constexpr auto SATURATION_BOOST_KEY = "saturation_boost";
+    constexpr auto WALL_COLOR_KEY = "wall_color";
+    constexpr auto BRIGHTNESS_ENABLED_KEY = "brightness_enabled";
+    constexpr auto BRIGHTNESS_VALUE_KEY = "brightness";
 
-    const auto coolWhiteList = settings.value(COOL_WHITE_LOCATIONS_KEY).toStringList();
-    for (const auto &loc : coolWhiteList)
-        coolWhiteLocations.insert(loc.toStdString());
+    constexpr auto TOP_KEY = "top";
+    constexpr auto BOTTOM_KEY = "bottom";
+    constexpr auto LEFT_KEY = "left";
+    constexpr auto RIGHT_KEY = "right";
 
-    migrateCoolWhiteCompensation();
+    constexpr auto PART_FROM_KEY = "from";
+    constexpr auto PART_TO_KEY = "to";
+    constexpr auto PART_REGION_KEY = "region";
+    constexpr auto PART_REVERSED_KEY = "reversed";
 
-    colorTemperatureIndex = std::clamp(
-            settings.value(COLOR_TEMPERATURE_KEY, colorTemperatureIndex).toInt(),
-            0,
-            static_cast<int>(std::extent_v<decltype(colorTemperatureFactors)>) - 1
-    );
+    // A value of the wrong type falls back to the default rather than aborting the rest of the
+    // document, so one bad key cannot leave half of the previous configuration in place.
+    template<typename T>
+    T readValue(const nlohmann::json &data, const char *key, T fallback)
+    {
+        if (!data.contains(key))
+        {
+            return fallback;
+        }
 
-    smoothing = settings.value(SMOOTHING_KEY, false).toBool();
-    smoothingWeight = settings.value(SMOOTHING_WEIGHT_KEY, 0.5).toFloat();
+        try
+        {
+            return data.at(key).get<T>();
+        }
+        catch (const nlohmann::json::exception &)
+        {
+            return fallback;
+        }
+    }
 
-    monitorAdapterIndex = settings.value(MONITOR_ADAPTER_KEY, 0).toInt();
-    monitorOutputIndex  = settings.value(MONITOR_OUTPUT_KEY,  0).toInt();
+    // Sorted, so that a document only changes when a setting does.
+    nlohmann::json setToJson(const std::unordered_set<std::string> &values)
+    {
+        std::vector sorted(std::begin(values), std::end(values));
+        std::sort(std::begin(sorted), std::end(sorted));
 
-    colorCorrectionEnabledValue = settings.value(COLOR_CORRECTION_ENABLED_KEY, false).toBool();
-    saturationBoostValue = settings.value(SATURATION_BOOST_KEY, 1.0f).toFloat();
-    wallColorValue = QColor::fromRgb(settings.value(WALL_COLOR_KEY, QColor(Qt::white).rgb()).toUInt());
+        return sorted;
+    }
 
-    brightnessEnabledValue = settings.value(BRIGHTNESS_ENABLED_KEY, false).toBool();
-    brightnessValue = std::clamp(settings.value(BRIGHTNESS_VALUE_KEY, 1.0f).toFloat(), 0.0f, 1.0f);
+    void fillSet(std::unordered_set<std::string> &values, const nlohmann::json &data)
+    {
+        values.clear();
+
+        if (!data.is_array())
+        {
+            return;
+        }
+
+        for (const auto &value : data)
+        {
+            if (value.is_string())
+            {
+                values.insert(value.get<std::string>());
+            }
+        }
+    }
+
+    nlohmann::json regionsToJson(const std::unordered_map<std::string, LedRange> &regions)
+    {
+        auto result = nlohmann::json::object();
+
+        for (const auto &[location, range] : regions)
+        {
+            result[location] = {range.from, range.to};
+        }
+
+        return result;
+    }
+
+    void fillRegions(std::unordered_map<std::string, LedRange> &regions, const nlohmann::json &data)
+    {
+        regions.clear();
+
+        if (!data.is_object())
+        {
+            return;
+        }
+
+        for (const auto &[location, value] : data.items())
+        {
+            if (value.is_array() && value.size() >= 2 && value[0].is_number_integer() && value[1].is_number_integer())
+            {
+                regions[location] = LedRange{value[0].get<int>(), value[1].get<int>()};
+            }
+        }
+    }
+
+    nlohmann::json zonePartsToJson(const std::vector<ZonePart> &parts)
+    {
+        auto result = nlohmann::json::array();
+
+        for (const auto &part : parts)
+        {
+            result.push_back({
+                    {PART_FROM_KEY, part.from},
+                    {PART_TO_KEY, part.to},
+                    {PART_REGION_KEY, static_cast<int>(part.region)},
+                    {PART_REVERSED_KEY, part.reversed},
+            });
+        }
+
+        return result;
+    }
+
+    std::vector<ZonePart> zonePartsFromJson(const nlohmann::json &data)
+    {
+        std::vector<ZonePart> parts;
+
+        if (!data.is_array())
+        {
+            return parts;
+        }
+
+        for (const auto &entry : data)
+        {
+            if (!entry.is_object())
+            {
+                continue;
+            }
+
+            ZonePart part;
+            part.from = readValue(entry, PART_FROM_KEY, 0);
+            part.to = readValue(entry, PART_TO_KEY, 0);
+            part.region = static_cast<ScreenRegion>(readValue(entry, PART_REGION_KEY, static_cast<int>(ScreenRegion::None)));
+            part.reversed = readValue(entry, PART_REVERSED_KEY, false);
+
+            parts.push_back(part);
+        }
+
+        return parts;
+    }
+}
+
+Settings::Settings(const filesystem::path &configDirectory, QObject *parent)
+    : QObject{parent}
+    , settingsFile{configDirectory / "plugins" / "settings" / SETTINGS_FILE_NAME}
+{
+    saveTimer = new QTimer{this};
+    saveTimer->setSingleShot(true);
+    saveTimer->setInterval(SAVE_DELAY_MS);
+    connect(saveTimer, &QTimer::timeout, this, [this]
+    {
+        save();
+    });
+
+    if (load())
+    {
+        return;
+    }
+
+    // Settings used to live in a QSettings file beside the OpenRGB configuration. Take them over
+    // once and move that file aside, so a later run cannot pick it up again and undo changes made
+    // since the migration.
+    const auto legacyFile = configDirectory / LEGACY_FILE_NAME;
+
+    // The legacy file is only moved aside once its contents are safely on disk, or a failed write
+    // would leave the configuration in neither place.
+    if (importLegacySettings(legacyFile) && save())
+    {
+        std::error_code error;
+
+        auto backupFile = legacyFile;
+        backupFile.concat(".bak");
+
+        // Earlier backups are kept: the file being moved aside is the only copy of a configuration
+        // that can span years of tuning.
+        for (auto attempt = 2; filesystem::exists(backupFile, error); ++attempt)
+        {
+            backupFile = legacyFile;
+            backupFile.concat(".bak" + std::to_string(attempt));
+        }
+
+        filesystem::rename(legacyFile, backupFile, error);
+    }
+}
+
+Settings::~Settings()
+{
+    flush();
 }
 
 bool Settings::isControllerSelected(const std::string &location) const {
@@ -90,7 +242,7 @@ void Settings::setZoneEnabled(const std::string &location, const std::string &zo
         disabledZones.erase(key);
     else
         disabledZones.insert(key);
-    syncDisabledZones();
+    sync();
 }
 
 MappingMode Settings::getMappingMode(const std::string &location) const
@@ -104,35 +256,17 @@ void Settings::setMappingMode(const std::string &location, MappingMode mode)
         zoneMappingLocations.insert(location);
     else
         zoneMappingLocations.erase(location);
-    syncMappingModes();
-}
-
-void Settings::syncMappingModes()
-{
-    QStringList value;
-    for (const auto &loc : zoneMappingLocations)
-        value.append(QString::fromStdString(loc));
-    settings.setValue(ZONE_MAPPING_LOCATIONS_KEY, value);
-    emit settingsChanged();
-}
-
-void Settings::syncDisabledZones()
-{
-    QStringList value;
-    for (const auto &key : disabledZones)
-        value.append(QString::fromStdString(key));
-    settings.setValue(DISABLED_ZONES_KEY, value);
-    emit settingsChanged();
+    sync();
 }
 
 void Settings::selectController(const std::string &location) {
     selectedControllers.insert(location);
-    syncSelectedControllers();
+    sync();
 }
 
 void Settings::unselectController(const std::string &location) {
     selectedControllers.erase(location);
-    syncSelectedControllers();
+    sync();
 }
 
 LedRange Settings::getTopRegion(const std::string &location) const
@@ -158,128 +292,59 @@ LedRange Settings::getLeftRegion(const std::string &location) const
 void Settings::setTopRegion(const std::string &location, LedRange range)
 {
     topRegions[location] = range;
-    syncRegions(topRegions, CONTROLLER_REGIONS_KEY + TOP_SUFFIX);
+    sync();
 }
 
 void Settings::setBottomRegion(const std::string &location, LedRange range)
 {
     bottomRegions[location] = range;
-    syncRegions(bottomRegions, CONTROLLER_REGIONS_KEY + BOTTOM_SUFFIX);
+    sync();
 }
 
 void Settings::setRightRegion(const std::string &location, LedRange range)
 {
     rightRegions[location] = range;
-    syncRegions(rightRegions, CONTROLLER_REGIONS_KEY + RIGHT_SUFFIX);
+    sync();
 }
 
 void Settings::setLeftRegion(const std::string &location, LedRange range)
 {
     leftRegions[location] = range;
-    syncRegions(leftRegions, CONTROLLER_REGIONS_KEY + LEFT_SUFFIX);
+    sync();
 }
 
-void Settings::syncSelectedControllers()
+int Settings::monitorAdapter() const noexcept
 {
-    QStringList value;
-    for (const auto &selected : selectedControllers)
-        value.append(QString::fromStdString(selected));
-
-    settings.setValue(SELECTED_CONTROLLERS_KEY, value);
-
-    emit settingsChanged();
+    return monitorAdapterIndex;
 }
 
-void Settings::syncRegions(const RegionMap &map, const QString &key)
+int Settings::monitorOutput() const noexcept
 {
-    QVariantHash data;
-    for (const auto &region : map)
-        data[QString::fromStdString(region.first)] = QVariantList{region.second.from, region.second.to};
-
-    settings.setValue(key, data);
-
-    emit settingsChanged();
+    return monitorOutputIndex;
 }
-
-int Settings::monitorAdapter() const noexcept { return monitorAdapterIndex; }
-int Settings::monitorOutput()  const noexcept { return monitorOutputIndex; }
 
 void Settings::setMonitorAdapter(int index)
 {
     monitorAdapterIndex = index;
-    settings.setValue(MONITOR_ADAPTER_KEY, monitorAdapterIndex);
-    emit settingsChanged();
+    sync();
 }
 
 void Settings::setMonitorOutput(int index)
 {
     monitorOutputIndex = index;
-    settings.setValue(MONITOR_OUTPUT_KEY, monitorOutputIndex);
-    emit settingsChanged();
+    sync();
 }
 
 std::vector<ZonePart> Settings::getZoneParts(const std::string &location, const std::string &zoneName) const
 {
-    const auto key = location + "|" + zoneName;
-    const auto it = zoneParts.find(key);
-    return (it != std::end(zoneParts)) ? it->second : std::vector<ZonePart>{};
+    const auto entry = zoneParts.find(location + "|" + zoneName);
+    return (entry != std::end(zoneParts)) ? entry->second : std::vector<ZonePart>{};
 }
 
 void Settings::setZoneParts(const std::string &location, const std::string &zoneName, std::vector<ZonePart> parts)
 {
     zoneParts[location + "|" + zoneName] = std::move(parts);
-    syncZoneMappings();
-}
-
-void Settings::syncZoneMappings()
-{
-    QVariantHash data;
-    for (const auto &entry : zoneParts)
-    {
-        QVariantList partsList;
-        for (const auto &p : entry.second)
-            partsList.append(QVariant{QVariantList{p.from, p.to, static_cast<int>(p.region), p.reversed}});
-        data[QString::fromStdString(entry.first)] = partsList;
-    }
-
-    settings.setValue(ZONE_MAPPINGS_KEY, data);
-
-    emit settingsChanged();
-}
-
-void Settings::fillZoneParts(ZonePartsMap &map, const QVariantHash &data)
-{
-    QHashIterator i{data};
-    while (i.hasNext())
-    {
-        i.next();
-        std::vector<ZonePart> parts;
-        for (const auto &item : i.value().toList())
-        {
-            const auto entry = item.toList();
-            if (entry.size() < 4)
-                continue;
-            ZonePart p;
-            p.from     = entry[0].toInt();
-            p.to       = entry[1].toInt();
-            p.region   = static_cast<ScreenRegion>(entry[2].toInt());
-            p.reversed = entry[3].toBool();
-            parts.push_back(p);
-        }
-        map[i.key().toStdString()] = std::move(parts);
-    }
-}
-
-void Settings::fillRegions(RegionMap &map, const QVariantHash &data)
-{
-    QHashIterator i{data};
-    while (i.hasNext())
-    {
-        i.next();
-
-        const auto list = i.value().toList();
-        map[i.key().toStdString()] = LedRange{list[0].toInt(), list[1].toInt()};
-    }
+    sync();
 }
 
 LedRange Settings::findRange(const RegionMap &map, const std::string &location)
@@ -300,48 +365,7 @@ void Settings::setCoolWhiteCompensation(const std::string &location, bool value)
     else
         coolWhiteLocations.erase(location);
 
-    syncCoolWhiteLocations();
-}
-
-void Settings::syncCoolWhiteLocations()
-{
-    QStringList value;
-    for (const auto &loc : coolWhiteLocations)
-        value.append(QString::fromStdString(loc));
-
-    settings.setValue(COOL_WHITE_LOCATIONS_KEY, value);
-
-    emit settingsChanged();
-}
-
-// Cool white compensation used to be a single global switch defaulting to on. It is now per
-// controller and defaults to off, so the old value has to be turned into an explicit entry for
-// every controller the old setting applied to, or those controllers would change appearance.
-void Settings::migrateCoolWhiteCompensation()
-{
-    const auto hasLegacyFlag = settings.contains(COOL_WHITE_COMPENSATION_KEY);
-
-    // The compensation moved from one global flag to a per location list. The flag defaulted to
-    // on and was only written once it had been toggled, so an ini that predates the list and
-    // carries no flag was running with the compensation on and has to keep it. Once the list has
-    // been written there is nothing left to migrate.
-    if (!hasLegacyFlag && settings.contains(COOL_WHITE_LOCATIONS_KEY))
-        return;
-
-    if (!hasLegacyFlag || settings.value(COOL_WHITE_COMPENSATION_KEY).toBool())
-    {
-        // Every location carrying configuration, not just the selected ones: an unselected
-        // controller keeps its regions and must look the same when it is selected again.
-        coolWhiteLocations.insert(std::begin(selectedControllers), std::end(selectedControllers));
-        coolWhiteLocations.insert(std::begin(zoneMappingLocations), std::end(zoneMappingLocations));
-
-        for (const auto *map : {&topRegions, &bottomRegions, &leftRegions, &rightRegions})
-            for (const auto &region : *map)
-                coolWhiteLocations.insert(region.first);
-    }
-
-    settings.remove(COOL_WHITE_COMPENSATION_KEY);
-    syncCoolWhiteLocations();
+    sync();
 }
 
 int Settings::colorTemperatureFactorIndex() const noexcept
@@ -352,9 +376,7 @@ int Settings::colorTemperatureFactorIndex() const noexcept
 void Settings::setColorTemperatureFactorIndex(int index)
 {
     colorTemperatureIndex = index;
-    settings.setValue(COLOR_TEMPERATURE_KEY, colorTemperatureIndex);
-
-    emit settingsChanged();
+    sync();
 }
 
 bool Settings::smoothTransitions() const noexcept
@@ -365,9 +387,7 @@ bool Settings::smoothTransitions() const noexcept
 void Settings::setSmoothTransitions(bool value)
 {
     smoothing = value;
-    settings.setValue(SMOOTHING_KEY, smoothing);
-
-    emit settingsChanged();
+    sync();
 }
 
 float Settings::smoothTransitionsWeight() const noexcept
@@ -378,9 +398,7 @@ float Settings::smoothTransitionsWeight() const noexcept
 void Settings::setSmoothTransitionsWeight(float value)
 {
     smoothingWeight = value;
-    settings.setValue(SMOOTHING_WEIGHT_KEY, smoothingWeight);
-
-    emit settingsChanged();
+    sync();
 }
 
 bool Settings::colorCorrectionEnabled() const noexcept
@@ -391,8 +409,7 @@ bool Settings::colorCorrectionEnabled() const noexcept
 void Settings::setColorCorrectionEnabled(bool value)
 {
     colorCorrectionEnabledValue = value;
-    settings.setValue(COLOR_CORRECTION_ENABLED_KEY, colorCorrectionEnabledValue);
-    emit settingsChanged();
+    sync();
 }
 
 float Settings::saturationBoost() const noexcept
@@ -403,8 +420,7 @@ float Settings::saturationBoost() const noexcept
 void Settings::setSaturationBoost(float value)
 {
     saturationBoostValue = value;
-    settings.setValue(SATURATION_BOOST_KEY, saturationBoostValue);
-    emit settingsChanged();
+    sync();
 }
 
 QColor Settings::wallColor() const noexcept
@@ -415,8 +431,7 @@ QColor Settings::wallColor() const noexcept
 void Settings::setWallColor(QColor color)
 {
     wallColorValue = color;
-    settings.setValue(WALL_COLOR_KEY, wallColorValue.rgb());
-    emit settingsChanged();
+    sync();
 }
 
 bool Settings::brightnessEnabled() const noexcept
@@ -427,8 +442,7 @@ bool Settings::brightnessEnabled() const noexcept
 void Settings::setBrightnessEnabled(bool value)
 {
     brightnessEnabledValue = value;
-    settings.setValue(BRIGHTNESS_ENABLED_KEY, brightnessEnabledValue);
-    emit settingsChanged();
+    sync();
 }
 
 float Settings::brightness() const noexcept
@@ -439,6 +453,373 @@ float Settings::brightness() const noexcept
 void Settings::setBrightness(float value)
 {
     brightnessValue = std::clamp(value, 0.0f, 1.0f);
-    settings.setValue(BRIGHTNESS_VALUE_KEY, brightnessValue);
+    sync();
+}
+
+nlohmann::json Settings::toJson() const
+{
+    nlohmann::json data;
+
+    data[VERSION_KEY] = SETTINGS_VERSION;
+    data[SELECTED_CONTROLLERS_KEY] = setToJson(selectedControllers);
+    data[DISABLED_ZONES_KEY] = setToJson(disabledZones);
+    data[ZONE_MAPPING_LOCATIONS_KEY] = setToJson(zoneMappingLocations);
+    data[COOL_WHITE_LOCATIONS_KEY] = setToJson(coolWhiteLocations);
+
+    data[REGIONS_KEY][TOP_KEY] = regionsToJson(topRegions);
+    data[REGIONS_KEY][BOTTOM_KEY] = regionsToJson(bottomRegions);
+    data[REGIONS_KEY][LEFT_KEY] = regionsToJson(leftRegions);
+    data[REGIONS_KEY][RIGHT_KEY] = regionsToJson(rightRegions);
+
+    auto mappings = nlohmann::json::object();
+
+    for (const auto &[key, parts] : zoneParts)
+    {
+        mappings[key] = zonePartsToJson(parts);
+    }
+
+    data[ZONE_MAPPINGS_KEY] = std::move(mappings);
+
+    data[MONITOR_ADAPTER_KEY] = monitorAdapterIndex;
+    data[MONITOR_OUTPUT_KEY] = monitorOutputIndex;
+    data[COLOR_TEMPERATURE_KEY] = colorTemperatureIndex;
+    data[SMOOTHING_KEY] = smoothing;
+    data[SMOOTHING_WEIGHT_KEY] = smoothingWeight;
+    data[COLOR_CORRECTION_ENABLED_KEY] = colorCorrectionEnabledValue;
+    data[SATURATION_BOOST_KEY] = saturationBoostValue;
+    data[WALL_COLOR_KEY] = static_cast<unsigned>(wallColorValue.rgb());
+    data[BRIGHTNESS_ENABLED_KEY] = brightnessEnabledValue;
+    data[BRIGHTNESS_VALUE_KEY] = brightnessValue;
+
+    return data;
+}
+
+void Settings::fromJson(const nlohmann::json &data)
+{
+    applyJson(data);
+
+    emit settingsReloaded();
+
+    sync();
+}
+
+// A document can come from a profile written by another machine or by hand, so a value of the wrong
+// type has to leave the plugin running rather than propagate out of the profile load.
+void Settings::applyJson(const nlohmann::json &data)
+{
+    if (!data.is_object())
+    {
+        return;
+    }
+
+    try
+    {
+        fillSet(selectedControllers, data.value(SELECTED_CONTROLLERS_KEY, nlohmann::json::array()));
+        fillSet(disabledZones, data.value(DISABLED_ZONES_KEY, nlohmann::json::array()));
+        fillSet(zoneMappingLocations, data.value(ZONE_MAPPING_LOCATIONS_KEY, nlohmann::json::array()));
+        fillSet(coolWhiteLocations, data.value(COOL_WHITE_LOCATIONS_KEY, nlohmann::json::array()));
+
+        const auto regions = data.value(REGIONS_KEY, nlohmann::json::object());
+        const auto regionsObject = regions.is_object() ? regions : nlohmann::json::object();
+
+        fillRegions(topRegions, regionsObject.value(TOP_KEY, nlohmann::json::object()));
+        fillRegions(bottomRegions, regionsObject.value(BOTTOM_KEY, nlohmann::json::object()));
+        fillRegions(leftRegions, regionsObject.value(LEFT_KEY, nlohmann::json::object()));
+        fillRegions(rightRegions, regionsObject.value(RIGHT_KEY, nlohmann::json::object()));
+
+        zoneParts.clear();
+
+        const auto mappings = data.value(ZONE_MAPPINGS_KEY, nlohmann::json::object());
+
+        if (mappings.is_object())
+        {
+            for (const auto &[key, parts] : mappings.items())
+            {
+                zoneParts[key] = zonePartsFromJson(parts);
+            }
+        }
+
+        monitorAdapterIndex = readValue(data, MONITOR_ADAPTER_KEY, 0);
+        monitorOutputIndex = readValue(data, MONITOR_OUTPUT_KEY, 0);
+
+        colorTemperatureIndex = std::clamp(
+                readValue(data, COLOR_TEMPERATURE_KEY, 55),
+                0,
+                static_cast<int>(std::extent_v<decltype(colorTemperatureFactors)>) - 1
+        );
+
+        // Every value the capture thread uses as a factor is held to the range the controls offer:
+        // a document can be written by hand or by another machine.
+        smoothing = readValue(data, SMOOTHING_KEY, false);
+        smoothingWeight = std::clamp(readValue(data, SMOOTHING_WEIGHT_KEY, 0.5f), 0.0f, 1.0f);
+
+        const auto defaultWallColor = static_cast<unsigned>(QColor{Qt::white}.rgb());
+
+        colorCorrectionEnabledValue = readValue(data, COLOR_CORRECTION_ENABLED_KEY, false);
+        saturationBoostValue = std::clamp(readValue(data, SATURATION_BOOST_KEY, 1.0f), 0.0f, MAX_SATURATION_BOOST);
+        wallColorValue = QColor::fromRgb(readValue(data, WALL_COLOR_KEY, defaultWallColor));
+
+        brightnessEnabledValue = readValue(data, BRIGHTNESS_ENABLED_KEY, false);
+        brightnessValue = std::clamp(readValue(data, BRIGHTNESS_VALUE_KEY, 1.0f), 0.0f, 1.0f);
+    }
+    catch (const nlohmann::json::exception &)
+    {
+    }
+}
+
+void Settings::sync()
+{
+    saveTimer->start();
+
     emit settingsChanged();
+}
+
+void Settings::flush()
+{
+    if (!saveTimer->isActive())
+    {
+        return;
+    }
+
+    saveTimer->stop();
+    save();
+}
+
+// Serializing can fail on a string that is not valid UTF-8, and a device location is whatever the
+// controller reported, so a failure here must not escape: it reaches a QTimer slot and the
+// destructor.
+bool Settings::save() const
+{
+    std::error_code error;
+    filesystem::create_directories(settingsFile.parent_path(), error);
+
+    auto temporaryFile = settingsFile;
+    temporaryFile.concat(".tmp");
+
+    try
+    {
+        std::ofstream file{temporaryFile, std::ios::out | std::ios::binary | std::ios::trunc};
+
+        if (!file)
+        {
+            return false;
+        }
+
+        file << toJson().dump(4);
+        file.close();
+
+        if (!file)
+        {
+            return false;
+        }
+    }
+    catch (const std::exception &)
+    {
+        filesystem::remove(temporaryFile, error);
+        return false;
+    }
+
+    // Swapping the finished file into place keeps a complete configuration on disk even when the
+    // write stops partway.
+    filesystem::rename(temporaryFile, settingsFile, error);
+
+    if (error)
+    {
+        filesystem::remove(temporaryFile, error);
+        return false;
+    }
+
+    return true;
+}
+
+bool Settings::load()
+{
+    std::ifstream file{settingsFile};
+
+    if (!file)
+    {
+        return false;
+    }
+
+    nlohmann::json data;
+
+    try
+    {
+        file >> data;
+    }
+    catch (const std::exception &)
+    {
+        return false;
+    }
+
+    // A document that is not an object carries nothing to apply. Reporting it as read would also
+    // count as migrated and leave a legacy file sitting unread next to it.
+    if (!data.is_object())
+    {
+        return false;
+    }
+
+    applyJson(data);
+
+    return true;
+}
+
+bool Settings::importLegacySettings(const filesystem::path &legacyFile)
+{
+    std::error_code error;
+
+    if (!filesystem::exists(legacyFile, error))
+    {
+        return false;
+    }
+
+    static const QString LEGACY_SELECTED_CONTROLLERS_KEY = "SelectedControllers";
+    static const QString LEGACY_CONTROLLER_REGIONS_KEY = "ControllerRegions";
+    static const QString LEGACY_COOL_WHITE_COMPENSATION_KEY = "CoolWhiteCompensation";
+    static const QString LEGACY_COOL_WHITE_LOCATIONS_KEY = "CoolWhiteCompensationLocations";
+    static const QString LEGACY_COLOR_TEMPERATURE_KEY = "ColorTemperature";
+    static const QString LEGACY_SMOOTHING_KEY = "Smoothing";
+    static const QString LEGACY_SMOOTHING_WEIGHT_KEY = "SmoothingWeight";
+    static const QString LEGACY_ZONE_MAPPINGS_KEY = "ZoneMappings";
+    static const QString LEGACY_DISABLED_ZONES_KEY = "DisabledZones";
+    static const QString LEGACY_ZONE_MAPPING_LOCATIONS_KEY = "ZoneMappingLocations";
+    static const QString LEGACY_MONITOR_ADAPTER_KEY = "MonitorAdapter";
+    static const QString LEGACY_MONITOR_OUTPUT_KEY = "MonitorOutput";
+    static const QString LEGACY_COLOR_CORRECTION_ENABLED_KEY = "ColorCorrectionEnabled";
+    static const QString LEGACY_SATURATION_BOOST_KEY = "SaturationBoost";
+    static const QString LEGACY_WALL_COLOR_KEY = "WallColor";
+    static const QString LEGACY_BRIGHTNESS_ENABLED_KEY = "BrightnessEnabled";
+    static const QString LEGACY_BRIGHTNESS_VALUE_KEY = "BrightnessValue";
+
+    static const QString LEGACY_TOP_SUFFIX = "_Top";
+    static const QString LEGACY_BOTTOM_SUFFIX = "_Bottom";
+    static const QString LEGACY_LEFT_SUFFIX = "_Left";
+    static const QString LEGACY_RIGHT_SUFFIX = "_Right";
+
+    const auto fillLegacyRegions = [](RegionMap &map, const QVariantHash &data)
+    {
+        QHashIterator i{data};
+
+        while (i.hasNext())
+        {
+            i.next();
+
+            const auto list = i.value().toList();
+
+            if (list.size() < 2)
+            {
+                continue;
+            }
+
+            map[i.key().toStdString()] = LedRange{list[0].toInt(), list[1].toInt()};
+        }
+    };
+
+    QSettings legacy{QString::fromStdString(legacyFile.string()), QSettings::IniFormat};
+
+    const auto selectedList = legacy.value(LEGACY_SELECTED_CONTROLLERS_KEY).toStringList();
+
+    for (const auto &selected : selectedList)
+    {
+        selectedControllers.insert(selected.toStdString());
+    }
+
+    fillLegacyRegions(topRegions, legacy.value(LEGACY_CONTROLLER_REGIONS_KEY + LEGACY_TOP_SUFFIX).toHash());
+    fillLegacyRegions(bottomRegions, legacy.value(LEGACY_CONTROLLER_REGIONS_KEY + LEGACY_BOTTOM_SUFFIX).toHash());
+    fillLegacyRegions(leftRegions, legacy.value(LEGACY_CONTROLLER_REGIONS_KEY + LEGACY_LEFT_SUFFIX).toHash());
+    fillLegacyRegions(rightRegions, legacy.value(LEGACY_CONTROLLER_REGIONS_KEY + LEGACY_RIGHT_SUFFIX).toHash());
+
+    const auto zoneMappingData = legacy.value(LEGACY_ZONE_MAPPINGS_KEY).toHash();
+    QHashIterator zoneMappingIterator{zoneMappingData};
+
+    while (zoneMappingIterator.hasNext())
+    {
+        zoneMappingIterator.next();
+
+        std::vector<ZonePart> parts;
+
+        for (const auto &item : zoneMappingIterator.value().toList())
+        {
+            const auto entry = item.toList();
+
+            if (entry.size() < 4)
+            {
+                continue;
+            }
+
+            ZonePart part;
+            part.from = entry[0].toInt();
+            part.to = entry[1].toInt();
+            part.region = static_cast<ScreenRegion>(entry[2].toInt());
+            part.reversed = entry[3].toBool();
+
+            parts.push_back(part);
+        }
+
+        zoneParts[zoneMappingIterator.key().toStdString()] = std::move(parts);
+    }
+
+    const auto disabledList = legacy.value(LEGACY_DISABLED_ZONES_KEY).toStringList();
+
+    for (const auto &key : disabledList)
+    {
+        disabledZones.insert(key.toStdString());
+    }
+
+    const auto zoneModeList = legacy.value(LEGACY_ZONE_MAPPING_LOCATIONS_KEY).toStringList();
+
+    for (const auto &location : zoneModeList)
+    {
+        zoneMappingLocations.insert(location.toStdString());
+    }
+
+    const auto coolWhiteList = legacy.value(LEGACY_COOL_WHITE_LOCATIONS_KEY).toStringList();
+
+    for (const auto &location : coolWhiteList)
+    {
+        coolWhiteLocations.insert(location.toStdString());
+    }
+
+    // Cool white compensation was one global flag before it became a per controller list. The flag
+    // defaulted to on and was only written once it had been toggled, so a file that carries neither
+    // the flag nor the list was running with compensation on and has to keep it. Every location
+    // carrying configuration gets an entry, not just the selected ones: an unselected controller
+    // keeps its regions and must look the same when it is selected again.
+    const auto hasLegacyFlag = legacy.contains(LEGACY_COOL_WHITE_COMPENSATION_KEY);
+
+    if ((hasLegacyFlag || !legacy.contains(LEGACY_COOL_WHITE_LOCATIONS_KEY)) &&
+        (!hasLegacyFlag || legacy.value(LEGACY_COOL_WHITE_COMPENSATION_KEY).toBool()))
+    {
+        coolWhiteLocations.insert(std::begin(selectedControllers), std::end(selectedControllers));
+        coolWhiteLocations.insert(std::begin(zoneMappingLocations), std::end(zoneMappingLocations));
+
+        for (const auto map : {&topRegions, &bottomRegions, &leftRegions, &rightRegions})
+        {
+            for (const auto &region : *map)
+            {
+                coolWhiteLocations.insert(region.first);
+            }
+        }
+    }
+
+    colorTemperatureIndex = std::clamp(
+            legacy.value(LEGACY_COLOR_TEMPERATURE_KEY, colorTemperatureIndex).toInt(),
+            0,
+            static_cast<int>(std::extent_v<decltype(colorTemperatureFactors)>) - 1
+    );
+
+    smoothing = legacy.value(LEGACY_SMOOTHING_KEY, false).toBool();
+    smoothingWeight = std::clamp(legacy.value(LEGACY_SMOOTHING_WEIGHT_KEY, 0.5).toFloat(), 0.0f, 1.0f);
+
+    monitorAdapterIndex = legacy.value(LEGACY_MONITOR_ADAPTER_KEY, 0).toInt();
+    monitorOutputIndex = legacy.value(LEGACY_MONITOR_OUTPUT_KEY, 0).toInt();
+
+    colorCorrectionEnabledValue = legacy.value(LEGACY_COLOR_CORRECTION_ENABLED_KEY, false).toBool();
+    saturationBoostValue = std::clamp(legacy.value(LEGACY_SATURATION_BOOST_KEY, 1.0f).toFloat(), 0.0f, MAX_SATURATION_BOOST);
+    wallColorValue = QColor::fromRgb(legacy.value(LEGACY_WALL_COLOR_KEY, QColor{Qt::white}.rgb()).toUInt());
+
+    brightnessEnabledValue = legacy.value(LEGACY_BRIGHTNESS_ENABLED_KEY, false).toBool();
+    brightnessValue = std::clamp(legacy.value(LEGACY_BRIGHTNESS_VALUE_KEY, 1.0f).toFloat(), 0.0f, 1.0f);
+
+    return true;
 }

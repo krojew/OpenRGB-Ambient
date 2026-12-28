@@ -205,6 +205,85 @@ SettingsTab::SettingsTab(OpenRGBPluginAPIInterface *pluginInterface, Settings &s
     connect(deviceList, &DeviceList::controllerSelected, regionsWidget, &RegionsWidget::selectController);
 
     mainLayout->addWidget(deviceList);
+
+    // Reapplying a stored value must not look like a user edit, or the control would write it
+    // straight back into the settings it was just read from.
+    controlReloaders = {
+            [=, &settings]
+            {
+                const QSignalBlocker blocker{monitorCombo};
+
+                // A profile can name a monitor this machine does not have, which falls back to the
+                // first one, as it does when the tab is built.
+                auto storedMonitorIdx = 0;
+
+                for (auto i = 0; i < static_cast<int>(monitors.size()); ++i)
+                {
+                    if (monitors[i].adapterIndex == static_cast<UINT>(settings.monitorAdapter()) &&
+                        monitors[i].outputIndex == settings.monitorOutput())
+                    {
+                        storedMonitorIdx = i;
+                    }
+                }
+
+                monitorCombo->setCurrentIndex(storedMonitorIdx);
+            },
+            [=, &settings]
+            {
+                const QSignalBlocker blocker{colorTemperatureCombo};
+                colorTemperatureCombo->setCurrentIndex(settings.colorTemperatureFactorIndex());
+            },
+            [=, &settings]
+            {
+                const QSignalBlocker checkBlocker{smoothTransitionsBtn};
+                const QSignalBlocker sliderBlocker{smoothTransitionsWeightSlider};
+
+                smoothTransitionsBtn->setChecked(settings.smoothTransitions());
+                smoothTransitionsWeightSlider->setValue(static_cast<int>(settings.smoothTransitionsWeight() * 100));
+                smoothTransitionsWeightSlider->setEnabled(settings.smoothTransitions());
+            },
+            [=, &settings]
+            {
+                const QSignalBlocker checkBlocker{colorCorrectionCheck};
+                const QSignalBlocker sliderBlocker{saturationSlider};
+
+                const auto enabled = settings.colorCorrectionEnabled();
+
+                colorCorrectionCheck->setChecked(enabled);
+                saturationSlider->setValue(static_cast<int>(settings.saturationBoost() * 100.0f));
+                saturationSlider->setEnabled(enabled);
+                wallColorLabel->setEnabled(enabled);
+                wallColorBtn->setEnabled(enabled);
+
+                updateSatLabel();
+                updateWallBtnColor();
+            },
+            [=, &settings]
+            {
+                const QSignalBlocker checkBlocker{brightnessCheck};
+                const QSignalBlocker sliderBlocker{brightnessSlider};
+
+                const auto enabled = settings.brightnessEnabled();
+
+                brightnessCheck->setChecked(enabled);
+                brightnessSlider->setValue(static_cast<int>(settings.brightness() * 100.0f));
+                brightnessSlider->setEnabled(enabled);
+
+                updateBrightnessLabel();
+            },
+    };
+}
+
+void SettingsTab::reloadSettings()
+{
+    for (const auto &reloadControl : controlReloaders)
+    {
+        reloadControl();
+    }
+
+    // Refilling the device list reselects a controller, which takes the region and zone widgets
+    // through the same path they use when the selection changes.
+    emit controllerListChanged();
 }
 
 void SettingsTab::updatePreview(const QImage &image) const

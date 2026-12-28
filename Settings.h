@@ -7,24 +7,30 @@
 #include <vector>
 
 #include <QColor>
-#include <QSettings>
 #include <QObject>
+
+#include <nlohmann/json.hpp>
+
+#include "filesystem.h"
 
 #include "LedRange.h"
 #include "ZoneMapping.h"
 
-class ResourceManager;
-class QString;
+class QTimer;
 
 enum class MappingMode { Standard, Zone };
 
+// Plugin configuration. The current set is kept in the plugin settings folder, and the same
+// document is handed to OpenRGB when a profile is saved, so a profile carries a complete ambient
+// setup.
 class Settings final
         : public QObject
 {
     Q_OBJECT
 
 public:
-    explicit Settings(const QString &file, QObject *parent = nullptr);
+    explicit Settings(const filesystem::path &configDirectory, QObject *parent = nullptr);
+    ~Settings() override;
 
     [[nodiscard]] bool isControllerSelected(const std::string &location) const;
     void selectController(const std::string &location);
@@ -81,38 +87,29 @@ public:
     [[nodiscard]] float brightness() const noexcept;
     void setBrightness(float value);
 
+    // The whole configuration, as written to the settings file and stored in an OpenRGB profile.
+    [[nodiscard]] nlohmann::json toJson() const;
+
+    // Replaces the whole configuration, as when a profile is loaded. Keys that are absent fall back
+    // to their defaults, so a document written by an older version still applies cleanly.
+    void fromJson(const nlohmann::json &data);
+
+    // Writes a pending change to disk instead of waiting for the write to be coalesced.
+    void flush();
+
 signals:
     void settingsChanged();
 
+    // The whole configuration was replaced, so open widgets have to re-read every value.
+    void settingsReloaded();
+
 private:
-    static QString SELECTED_CONTROLLERS_KEY;
-    static QString CONTROLLER_REGIONS_KEY;
-    static QString COOL_WHITE_COMPENSATION_KEY;
-    static QString COOL_WHITE_LOCATIONS_KEY;
-    static QString COLOR_TEMPERATURE_KEY;
-    static QString SMOOTHING_KEY;
-    static QString SMOOTHING_WEIGHT_KEY;
-
-    static QString TOP_SUFFIX;
-    static QString BOTTOM_SUFFIX;
-    static QString LEFT_SUFFIX;
-    static QString RIGHT_SUFFIX;
-
-    static QString ZONE_MAPPINGS_KEY;
-    static QString DISABLED_ZONES_KEY;
-    static QString ZONE_MAPPING_LOCATIONS_KEY;
-    static QString MONITOR_ADAPTER_KEY;
-    static QString MONITOR_OUTPUT_KEY;
-    static QString COLOR_CORRECTION_ENABLED_KEY;
-    static QString SATURATION_BOOST_KEY;
-    static QString WALL_COLOR_KEY;
-    static QString BRIGHTNESS_ENABLED_KEY;
-    static QString BRIGHTNESS_VALUE_KEY;
-
     using RegionMap     = std::unordered_map<std::string, LedRange>;
     using ZonePartsMap  = std::unordered_map<std::string, std::vector<ZonePart>>; // key: "location|zoneName"
 
-    QSettings settings;
+    filesystem::path settingsFile;
+
+    QTimer *saveTimer = nullptr;
 
     std::unordered_set<std::string> selectedControllers;
     std::unordered_set<std::string> disabledZones;         // key: "location|zoneName"
@@ -141,17 +138,19 @@ private:
     bool  brightnessEnabledValue = false;
     float brightnessValue        = 1.0f;
 
-    void syncSelectedControllers();
-    void syncDisabledZones();
-    void syncMappingModes();
-    void syncRegions(const RegionMap &map, const QString &key);
-    void syncZoneMappings();
-    void syncCoolWhiteLocations();
-    void migrateCoolWhiteCompensation();
+    void sync();
 
-    static void fillRegions(RegionMap &map, const QVariantHash &data);
+    // Returns false when the configuration could not be put on disk.
+    bool save() const;
+
+    [[nodiscard]] bool load();
+
+    void applyJson(const nlohmann::json &data);
+
+    // Reads the QSettings file written by earlier versions. Returns false when there is none.
+    bool importLegacySettings(const filesystem::path &legacyFile);
+
     [[nodiscard]] static LedRange findRange(const RegionMap &map, const std::string &location);
-    static void fillZoneParts(ZonePartsMap &map, const QVariantHash &data);
 };
 
 #endif //OPENRGB_AMBIENT_SETTINGS_H

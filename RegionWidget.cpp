@@ -35,6 +35,12 @@ RegionWidget::RegionWidget(QWidget *parent)
 
 void RegionWidget::setConfiguration(int max, int from, int to)
 {
+    // Showing a stored range must not report a change. A range can exceed the LED count of the
+    // device in front of it, and letting the sliders announce the value they clamp it to would
+    // write that truncation back over the stored one.
+    const QSignalBlocker fromBlocker{fromSlider};
+    const QSignalBlocker toBlocker{toSlider};
+
     fromSlider->setMaximum(max);
     toSlider->setMaximum(max);
 

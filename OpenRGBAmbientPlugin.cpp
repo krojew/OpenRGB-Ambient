@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include <QThread>
+
 #include "ColorConversion.h"
 #include "LedUpdateEvent.h"
 #include "ScRgbDecode.h"
@@ -85,7 +87,7 @@ void OpenRGBAmbientPlugin::Load(OpenRGBPluginAPIInterface* plugin_api_ptr)
 {
     pluginApiPtr = plugin_api_ptr;
 
-    settings = new Settings{QString::fromStdString((pluginApiPtr->GetConfigurationDirectory() / "OpenRGBAmbientPlugin.ini").string()), this};
+    settings = new Settings{pluginApiPtr->GetConfigurationDirectory(), this};
     debounceTimer = new QTimer{this};
     debounceTimer->setSingleShot(true);
     debounceTimer->setInterval(150);
@@ -117,6 +119,7 @@ QWidget *OpenRGBAmbientPlugin::GetWidget()
     connect(this, &OpenRGBAmbientPlugin::ledColorsUpdated, ui, &SettingsTab::updateLedColors);
     connect(ui, &SettingsTab::previewChanged, this, &OpenRGBAmbientPlugin::setPreview);
     connect(ui, &SettingsTab::settingsVisibilityChanged, this, &OpenRGBAmbientPlugin::setPauseCapture);
+    connect(settings, &Settings::settingsReloaded, ui, &SettingsTab::reloadSettings);
 
     emit ui->controllerListChanged();
 
@@ -138,6 +141,8 @@ void OpenRGBAmbientPlugin::Unload()
     for (const auto controller : pluginApiPtr->GetRGBControllers())
         controller->UnregisterUpdateCallback(settings);
 
+    settings->flush();
+
     turnOffLeds();
     destroyEndSessionWindow();
 }
@@ -155,13 +160,46 @@ void OpenRGBAmbientPlugin::OnProfileAboutToLoad()
 {
 }
 
+// Profiles arrive on the GUI thread and, when the server pushes one, on a network thread. The
+// settings drive widgets, so the work belongs to the thread owning them, and it is posted rather
+// than waited on: a profile that lands once the event loop has stopped would otherwise block that
+// thread for good.
 void OpenRGBAmbientPlugin::OnProfileLoad(nlohmann::json profile_data)
 {
+    if (QThread::currentThread() == settings->thread())
+    {
+        settings->fromJson(profile_data);
+        return;
+    }
+
+    QMetaObject::invokeMethod(settings, [this, profile_data]
+    {
+        settings->fromJson(profile_data);
+    }, Qt::QueuedConnection);
 }
 
 nlohmann::json OpenRGBAmbientPlugin::OnProfileSave()
 {
-    return {};
+    if (QThread::currentThread() == settings->thread())
+    {
+        return settings->toJson();
+    }
+
+    nlohmann::json profile_data;
+
+    const auto collected = QMetaObject::invokeMethod(settings, [this, &profile_data]
+    {
+        profile_data = settings->toJson();
+    }, Qt::BlockingQueuedConnection);
+
+    // Storing the null left behind by a refused call would put an entry in the profile that
+    // restores nothing.
+    if (!collected)
+    {
+        return settings->toJson();
+    }
+
+    return profile_data;
 }
 
 unsigned char* OpenRGBAmbientPlugin::OnSDKCommand(unsigned pkt_id, unsigned char* pkt_data, unsigned* pkt_size)

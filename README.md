@@ -11,6 +11,7 @@ NZXT CAM, at the moment, is very buggy. This plugin provides a lighter and more 
 * shuts LEDs down along with the OS
 * less resource usage
 * configurable color temperature
+* settings stored in OpenRGB profiles
 
 Note: currently confirmed to be working on Windows 10 and Windows 11.
 

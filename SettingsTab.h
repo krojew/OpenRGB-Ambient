@@ -1,6 +1,7 @@
 #ifndef OPENRGB_AMBIENT_SETTINGSTAB_H
 #define OPENRGB_AMBIENT_SETTINGSTAB_H
 
+#include <functional>
 #include <vector>
 
 #include <QWidget>
@@ -25,6 +26,10 @@ public slots:
     void updatePreview(const QImage &image) const;
     void updateLedColors(const QString &location, const std::vector<RGBColor> &colors) const;
 
+    // Pulls every control back in line with the settings, after something other than this tab has
+    // changed them.
+    void reloadSettings();
+
 signals:
     void controllerListChanged();
     void previewChanged(bool enabled);
@@ -36,6 +41,8 @@ protected:
 
 private:
     LedPreviewWidget *preview = nullptr;
+
+    std::vector<std::function<void()>> controlReloaders;
 };
 
 #endif //OPENRGB_AMBIENT_SETTINGSTAB_H

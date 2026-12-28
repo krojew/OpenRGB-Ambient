@@ -20,7 +20,7 @@ Note: currently confirmed to be working on Windows 10 and Windows 11.
 - **2.0** for OpenRGB **0.6**
 - **2.3** for OpenRGB **0.7** and **0.8**
 - **2.4** for OpenRGB **0.9**
-- **3.0** for OpenRGB **1.0rc**
-- **4.0** for OpenRGB **1.0**
+- **3.x** for OpenRGB **1.0rc**
+- **4.x** for OpenRGB **1.0**
  
 Yes - this is a mess, blame OpenRGB and their lack of stable plugin API.

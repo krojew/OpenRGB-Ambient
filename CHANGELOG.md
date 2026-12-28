@@ -1,5 +1,8 @@
 # [4.1.1]
 
+* A LED range set back to front, with the second slider left of the first, now drives that part of
+  the strip in the opposite direction, for a strip mounted against the direction the screen is
+  sampled in. Zone mapping already offered this; standard mapping ignored the order.
 * A device whose LED count changes while OpenRGB runs, for example after editing a device specific
   setting such as a segment count, is picked up right away instead of keeping the LEDs beyond the
   previous count dark until the next restart.

@@ -57,22 +57,23 @@ public:
             // have, overlap each other, or run backwards. Clamping every range to the device here
             // keeps min(from, to) + length within the color buffer whatever the file holds;
             // overlapping ranges stay legal and simply write the shared LEDs more than once.
+            // A range running backwards keeps its span and drives the strip the other way round.
             , rightRange{rightRange.clampedTo(totalLeds)}
             , leftRange{leftRange.clampedTo(totalLeds)}
             , bottomRange{bottomRange.clampedTo(totalLeds)}
             , topRange{topRange.clampedTo(totalLeds)}
-            , topSdrProcessor{topRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor}
-            , bottomSdrProcessor{bottomRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor}
-            , leftSdrProcessor{leftRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor}
-            , rightSdrProcessor{rightRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor}
-            , topTenBitProcessor{topRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor}
-            , bottomTenBitProcessor{bottomRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor}
-            , leftTenBitProcessor{leftRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor}
-            , rightTenBitProcessor{rightRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor}
-            , topScRgbProcessor{topRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor}
-            , bottomScRgbProcessor{bottomRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor}
-            , leftScRgbProcessor{leftRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor}
-            , rightScRgbProcessor{rightRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor}
+            , topSdrProcessor{topRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, topRange.isReversed()}
+            , bottomSdrProcessor{bottomRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, bottomRange.isReversed()}
+            , leftSdrProcessor{leftRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, leftRange.isReversed()}
+            , rightSdrProcessor{rightRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, rightRange.isReversed()}
+            , topTenBitProcessor{topRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, topRange.isReversed()}
+            , bottomTenBitProcessor{bottomRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, bottomRange.isReversed()}
+            , leftTenBitProcessor{leftRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, leftRange.isReversed()}
+            , rightTenBitProcessor{rightRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, rightRange.isReversed()}
+            , topScRgbProcessor{topRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, topRange.isReversed()}
+            , bottomScRgbProcessor{bottomRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, bottomRange.isReversed()}
+            , leftScRgbProcessor{leftRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, leftRange.isReversed()}
+            , rightScRgbProcessor{rightRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, rightRange.isReversed()}
             , colors(static_cast<std::size_t>(std::max(totalLeds, 0)))
             , useZoneMapping{useZoneMapping}
     {

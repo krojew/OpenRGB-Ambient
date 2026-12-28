@@ -18,6 +18,13 @@ struct LedRange
         return std::abs(to - from);
     }
 
+    // A range entered back to front drives the strip the other way round, for a strip mounted
+    // against the direction the screen is sampled in.
+    inline bool isReversed() const noexcept
+    {
+        return from > to;
+    }
+
     // Saved ranges can exceed the current LED count, e.g. after a zone resize.
     inline LedRange clampedTo(int ledCount) const noexcept
     {

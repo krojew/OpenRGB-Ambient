@@ -5,6 +5,8 @@
 * The configuration moved to a JSON file in the OpenRGB plugin settings folder. Settings written
   by earlier versions are carried over on first start and the file they came from is kept as a
   backup.
+* A device whose reported location changes case keeps its configuration instead of picking up a
+  second set under the new spelling. Devices already carrying two entries are merged into one.
 * Cool white LED compensation is now set per device instead of globally.
 * Correct colors on HDR displays, unaffected by the Windows SDR content brightness setting.
 * Only the sampled screen edges are read back from the GPU, lowering capture cost.

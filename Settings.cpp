@@ -55,6 +55,30 @@ namespace
     constexpr auto PART_REGION_KEY = "region";
     constexpr auto PART_REVERSED_KEY = "reversed";
 
+    // Locations come from the controller, and the same device has been seen to report one in
+    // different case across OpenRGB versions, which leaves everything configured for it stranded
+    // under the old spelling. Keying on a folded copy keeps one entry per device. Only ASCII is
+    // folded, so the result does not depend on the locale.
+    std::string locationKey(const std::string &location)
+    {
+        auto key = location;
+
+        for (auto &character : key)
+        {
+            if (character >= 'A' && character <= 'Z')
+            {
+                character = static_cast<char>(character - 'A' + 'a');
+            }
+        }
+
+        return key;
+    }
+
+    std::string zoneKey(const std::string &location, const std::string &zoneName)
+    {
+        return locationKey(location) + "|" + locationKey(zoneName);
+    }
+
     // A value of the wrong type falls back to the default rather than aborting the rest of the
     // document, so one bad key cannot leave half of the previous configuration in place.
     template<typename T>
@@ -84,6 +108,7 @@ namespace
         return sorted;
     }
 
+    // Every set holds location keys, so entries that differ only in case collapse into one.
     void fillSet(std::unordered_set<std::string> &values, const nlohmann::json &data)
     {
         values.clear();
@@ -97,7 +122,7 @@ namespace
         {
             if (value.is_string())
             {
-                values.insert(value.get<std::string>());
+                values.insert(locationKey(value.get<std::string>()));
             }
         }
     }
@@ -127,7 +152,7 @@ namespace
         {
             if (value.is_array() && value.size() >= 2 && value[0].is_number_integer() && value[1].is_number_integer())
             {
-                regions[location] = LedRange{value[0].get<int>(), value[1].get<int>()};
+                regions[locationKey(location)] = LedRange{value[0].get<int>(), value[1].get<int>()};
             }
         }
     }
@@ -227,17 +252,17 @@ Settings::~Settings()
 }
 
 bool Settings::isControllerSelected(const std::string &location) const {
-    return selectedControllers.find(location) != std::end(selectedControllers);
+    return selectedControllers.find(locationKey(location)) != std::end(selectedControllers);
 }
 
 bool Settings::isZoneEnabled(const std::string &location, const std::string &zoneName) const
 {
-    return disabledZones.find(location + "|" + zoneName) == std::end(disabledZones);
+    return disabledZones.find(zoneKey(location, zoneName)) == std::end(disabledZones);
 }
 
 void Settings::setZoneEnabled(const std::string &location, const std::string &zoneName, bool enabled)
 {
-    const auto key = location + "|" + zoneName;
+    const auto key = zoneKey(location, zoneName);
     if (enabled)
         disabledZones.erase(key);
     else
@@ -247,69 +272,69 @@ void Settings::setZoneEnabled(const std::string &location, const std::string &zo
 
 MappingMode Settings::getMappingMode(const std::string &location) const
 {
-    return zoneMappingLocations.count(location) ? MappingMode::Zone : MappingMode::Standard;
+    return zoneMappingLocations.count(locationKey(location)) ? MappingMode::Zone : MappingMode::Standard;
 }
 
 void Settings::setMappingMode(const std::string &location, MappingMode mode)
 {
     if (mode == MappingMode::Zone)
-        zoneMappingLocations.insert(location);
+        zoneMappingLocations.insert(locationKey(location));
     else
-        zoneMappingLocations.erase(location);
+        zoneMappingLocations.erase(locationKey(location));
     sync();
 }
 
 void Settings::selectController(const std::string &location) {
-    selectedControllers.insert(location);
+    selectedControllers.insert(locationKey(location));
     sync();
 }
 
 void Settings::unselectController(const std::string &location) {
-    selectedControllers.erase(location);
+    selectedControllers.erase(locationKey(location));
     sync();
 }
 
 LedRange Settings::getTopRegion(const std::string &location) const
 {
-    return findRange(topRegions, location);
+    return findRange(topRegions, locationKey(location));
 }
 
 LedRange Settings::getBottomRegion(const std::string &location) const
 {
-    return findRange(bottomRegions, location);
+    return findRange(bottomRegions, locationKey(location));
 }
 
 LedRange Settings::getRightRegion(const std::string &location) const
 {
-    return findRange(rightRegions, location);
+    return findRange(rightRegions, locationKey(location));
 }
 
 LedRange Settings::getLeftRegion(const std::string &location) const
 {
-    return findRange(leftRegions, location);
+    return findRange(leftRegions, locationKey(location));
 }
 
 void Settings::setTopRegion(const std::string &location, LedRange range)
 {
-    topRegions[location] = range;
+    topRegions[locationKey(location)] = range;
     sync();
 }
 
 void Settings::setBottomRegion(const std::string &location, LedRange range)
 {
-    bottomRegions[location] = range;
+    bottomRegions[locationKey(location)] = range;
     sync();
 }
 
 void Settings::setRightRegion(const std::string &location, LedRange range)
 {
-    rightRegions[location] = range;
+    rightRegions[locationKey(location)] = range;
     sync();
 }
 
 void Settings::setLeftRegion(const std::string &location, LedRange range)
 {
-    leftRegions[location] = range;
+    leftRegions[locationKey(location)] = range;
     sync();
 }
 
@@ -337,13 +362,13 @@ void Settings::setMonitorOutput(int index)
 
 std::vector<ZonePart> Settings::getZoneParts(const std::string &location, const std::string &zoneName) const
 {
-    const auto entry = zoneParts.find(location + "|" + zoneName);
+    const auto entry = zoneParts.find(zoneKey(location, zoneName));
     return (entry != std::end(zoneParts)) ? entry->second : std::vector<ZonePart>{};
 }
 
 void Settings::setZoneParts(const std::string &location, const std::string &zoneName, std::vector<ZonePart> parts)
 {
-    zoneParts[location + "|" + zoneName] = std::move(parts);
+    zoneParts[zoneKey(location, zoneName)] = std::move(parts);
     sync();
 }
 
@@ -355,15 +380,15 @@ LedRange Settings::findRange(const RegionMap &map, const std::string &location)
 
 bool Settings::compensateCoolWhite(const std::string &location) const
 {
-    return coolWhiteLocations.count(location) != 0;
+    return coolWhiteLocations.count(locationKey(location)) != 0;
 }
 
 void Settings::setCoolWhiteCompensation(const std::string &location, bool value)
 {
     if (value)
-        coolWhiteLocations.insert(location);
+        coolWhiteLocations.insert(locationKey(location));
     else
-        coolWhiteLocations.erase(location);
+        coolWhiteLocations.erase(locationKey(location));
 
     sync();
 }
@@ -535,7 +560,7 @@ void Settings::applyJson(const nlohmann::json &data)
         {
             for (const auto &[key, parts] : mappings.items())
             {
-                zoneParts[key] = zonePartsFromJson(parts);
+                zoneParts[locationKey(key)] = zonePartsFromJson(parts);
             }
         }
 
@@ -634,22 +659,26 @@ bool Settings::save() const
 
 bool Settings::load()
 {
-    std::ifstream file{settingsFile};
-
-    if (!file)
-    {
-        return false;
-    }
-
     nlohmann::json data;
 
-    try
+    // The stream is closed before anything below can write the file: replacing a file that is
+    // still open for reading fails on Windows.
     {
-        file >> data;
-    }
-    catch (const std::exception &)
-    {
-        return false;
+        std::ifstream file{settingsFile};
+
+        if (!file)
+        {
+            return false;
+        }
+
+        try
+        {
+            file >> data;
+        }
+        catch (const std::exception &)
+        {
+            return false;
+        }
     }
 
     // A document that is not an object carries nothing to apply. Reporting it as read would also
@@ -660,6 +689,14 @@ bool Settings::load()
     }
 
     applyJson(data);
+
+    // A document holding anything the current layout no longer writes - keys that needed folding,
+    // or a shape from an earlier version - is put back in canonical form, so what was just
+    // collapsed does not stay in the file.
+    if (toJson() != data)
+    {
+        save();
+    }
 
     return true;
 }
@@ -711,7 +748,7 @@ bool Settings::importLegacySettings(const filesystem::path &legacyFile)
                 continue;
             }
 
-            map[i.key().toStdString()] = LedRange{list[0].toInt(), list[1].toInt()};
+            map[locationKey(i.key().toStdString())] = LedRange{list[0].toInt(), list[1].toInt()};
         }
     };
 
@@ -721,7 +758,7 @@ bool Settings::importLegacySettings(const filesystem::path &legacyFile)
 
     for (const auto &selected : selectedList)
     {
-        selectedControllers.insert(selected.toStdString());
+        selectedControllers.insert(locationKey(selected.toStdString()));
     }
 
     fillLegacyRegions(topRegions, legacy.value(LEGACY_CONTROLLER_REGIONS_KEY + LEGACY_TOP_SUFFIX).toHash());
@@ -756,28 +793,28 @@ bool Settings::importLegacySettings(const filesystem::path &legacyFile)
             parts.push_back(part);
         }
 
-        zoneParts[zoneMappingIterator.key().toStdString()] = std::move(parts);
+        zoneParts[locationKey(zoneMappingIterator.key().toStdString())] = std::move(parts);
     }
 
     const auto disabledList = legacy.value(LEGACY_DISABLED_ZONES_KEY).toStringList();
 
     for (const auto &key : disabledList)
     {
-        disabledZones.insert(key.toStdString());
+        disabledZones.insert(locationKey(key.toStdString()));
     }
 
     const auto zoneModeList = legacy.value(LEGACY_ZONE_MAPPING_LOCATIONS_KEY).toStringList();
 
     for (const auto &location : zoneModeList)
     {
-        zoneMappingLocations.insert(location.toStdString());
+        zoneMappingLocations.insert(locationKey(location.toStdString()));
     }
 
     const auto coolWhiteList = legacy.value(LEGACY_COOL_WHITE_LOCATIONS_KEY).toStringList();
 
     for (const auto &location : coolWhiteList)
     {
-        coolWhiteLocations.insert(location.toStdString());
+        coolWhiteLocations.insert(locationKey(location.toStdString()));
     }
 
     // Cool white compensation was one global flag before it became a per controller list. The flag

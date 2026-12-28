@@ -84,13 +84,6 @@ SettingsTab::SettingsTab(OpenRGBPluginAPIInterface *pluginInterface, Settings &s
     });
     colorCorrectionLayout->addWidget(colorTemperatureCombo);
 
-    const auto coolWhiteCompensationBtn = new QCheckBox{"Cool white LED compensation", this};
-    coolWhiteCompensationBtn->setChecked(settings.compensateCoolWhite());
-    connect(coolWhiteCompensationBtn, &QCheckBox::stateChanged, this, [&](auto state) {
-        settings.setCoolWhiteCompensation(state == Qt::Checked);
-    });
-    colorCorrectionLayout->addWidget(coolWhiteCompensationBtn);
-
     const auto smoothTransitionsBtn = new QCheckBox{"Smooth transitions"};
     smoothTransitionsBtn->setChecked(settings.smoothTransitions());
     colorCorrectionLayout->addWidget(smoothTransitionsBtn);

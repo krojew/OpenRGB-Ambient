@@ -6,6 +6,7 @@
 #include <QWidget>
 
 class OpenRGBPluginAPIInterface;
+class QCheckBox;
 class QFormLayout;
 class QRadioButton;
 class RegionWidget;
@@ -38,6 +39,7 @@ private:
 
     QRadioButton *standardRadio     = nullptr;
     QRadioButton *zoneRadio         = nullptr;
+    QCheckBox   *coolWhiteCheck    = nullptr;
     QWidget     *standardContainer = nullptr;
     QWidget     *zoneContainer     = nullptr;
     QWidget     *zonesContainer    = nullptr;

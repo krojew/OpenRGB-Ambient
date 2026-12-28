@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.19)
-project(openrgb_ambient VERSION 4.0.3)
+project(openrgb_ambient VERSION 4.1.0)
 
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 set(CMAKE_CXX_STANDARD 20)
@@ -37,7 +37,7 @@ string(REGEX REPLACE "^#define[ \t]+OPENRGB_PLUGIN_API_VERSION[ \t]+([0-9]+).*$"
 configure_file(OpenRGBAmbientPlugin.json.in OpenRGBAmbientPlugin.json @ONLY)
 configure_file(PluginMetadata.h.in PluginMetadata.h @ONLY)
 
-add_library(${PROJECT_NAME} SHARED OpenRGBAmbientPlugin.h OpenRGBAmbientPlugin.cpp DeviceList.cpp DeviceList.h Settings.cpp Settings.h ScreenCapture.cpp ScreenCapture.h Limiter.cpp Limiter.h ReleaseWrapper.h SettingsTab.cpp SettingsTab.h RegionsWidget.cpp RegionsWidget.h RegionWidget.cpp RegionWidget.h LedUpdateEvent.h LedUpdateEvent.cpp ImageProcessor.h LedRange.h ZoneMapping.h SdrHorizontalRegionProcessor.h SdrVerticalRegionProcessor.h ColorConversion.h HdrVerticalRegionProcessor.h HdrHorizontalRegionProcessor.h ColorPostProcessor.h LedPreviewWidget.h LedPreviewWidget.cpp)
+add_library(${PROJECT_NAME} SHARED OpenRGBAmbientPlugin.h OpenRGBAmbientPlugin.cpp DeviceList.cpp DeviceList.h Settings.cpp Settings.h ScreenCapture.cpp ScreenCapture.h Limiter.cpp Limiter.h ReleaseWrapper.h SettingsTab.cpp SettingsTab.h RegionsWidget.cpp RegionsWidget.h RegionWidget.cpp RegionWidget.h LedUpdateEvent.h LedUpdateEvent.cpp ImageProcessor.h LedRange.h ZoneMapping.h SdrHorizontalRegionProcessor.h SdrVerticalRegionProcessor.h ColorConversion.h TenBitVerticalRegionProcessor.h TenBitHorizontalRegionProcessor.h ScRgbHorizontalRegionProcessor.h ScRgbVerticalRegionProcessor.h ScRgbDecode.h SampleGeometry.h ColorPostProcessor.h LedPreviewWidget.h LedPreviewWidget.cpp)
 
 if (WIN32)
     add_definitions(-D_MBCS -DWIN32 -D_CRT_SECURE_NO_WARNINGS -D_WINSOCKAPI_ -D_WINSOCK_DEPRECATED_NO_WARNINGS -DWIN32_LEAN_AND_MEAN -DNOMINMAX)

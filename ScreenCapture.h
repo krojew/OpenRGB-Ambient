@@ -1,12 +1,13 @@
 #ifndef OPENRGB_AMBIENT_SCREENCAPTURE_H
 #define OPENRGB_AMBIENT_SCREENCAPTURE_H
 
+#include <chrono>
 #include <vector>
 #include <memory>
 #include <string>
 
 #include <windows.h>
-#include <dxgi1_5.h>
+#include <dxgi1_6.h>
 #include <d3d11.h>
 #include <dxgi.h>
 
@@ -24,9 +25,17 @@ public:
 
     explicit ScreenCapture(UINT adapterIndex = 0, int outputIndex = 0);
 
-    bool grabContent();
+    // Only the strips in SampleGeometry.h are brought across to the CPU, which is what the
+    // processors read. copyWholeFrame additionally fills the middle of the frame, for the preview.
+    bool grabContent(bool copyWholeFrame = false);
 
     [[nodiscard]] std::shared_ptr<ID3D11Texture2D> getScreen() const;
+
+    [[nodiscard]] DXGI_COLOR_SPACE_TYPE getColorSpace() const noexcept;
+
+    // SDR white as a multiple of the 80 nit scRGB reference white, tracking the Windows
+    // "SDR content brightness" slider. 1.0 on an SDR output.
+    [[nodiscard]] float getSdrWhiteScale() const noexcept;
 
 private:
     UINT adapterIndex;
@@ -41,10 +50,19 @@ private:
     std::shared_ptr<IDXGIOutput5> duplicatorOutput;
     std::shared_ptr<ID3D11Texture2D> image;
 
+    std::wstring deviceName;
+    DXGI_COLOR_SPACE_TYPE colorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    float sdrWhiteScale = 1.0f;
+    std::chrono::steady_clock::time_point lastWhiteScaleCheck;
+
     void initAdapter();
     void initOutput();
+    bool refreshOutputDescription();
     void initDevice();
     bool initDuplicator();
+
+    [[nodiscard]] bool isHdrOutput() const noexcept;
+    void refreshSdrWhiteScale(bool force);
 
     std::vector<std::shared_ptr<IDXGIOutput>> enumerateVideoOutputs();
 };

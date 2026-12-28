@@ -5,6 +5,7 @@
 QString Settings::SELECTED_CONTROLLERS_KEY = "SelectedControllers"; // NOLINT(cert-err58-cpp)
 QString Settings::CONTROLLER_REGIONS_KEY = "ControllerRegions"; // NOLINT(cert-err58-cpp)
 QString Settings::COOL_WHITE_COMPENSATION_KEY = "CoolWhiteCompensation"; // NOLINT(cert-err58-cpp)
+QString Settings::COOL_WHITE_LOCATIONS_KEY = "CoolWhiteCompensationLocations"; // NOLINT(cert-err58-cpp)
 QString Settings::COLOR_TEMPERATURE_KEY = "ColorTemperature"; // NOLINT(cert-err58-cpp)
 QString Settings::SMOOTHING_KEY = "Smoothing"; // NOLINT(cert-err58-cpp)
 QString Settings::SMOOTHING_WEIGHT_KEY = "SmoothingWeight"; // NOLINT(cert-err58-cpp)
@@ -47,11 +48,16 @@ Settings::Settings(const QString &file, QObject *parent)
     for (const auto &loc : zoneModeList)
         zoneMappingLocations.insert(loc.toStdString());
 
-    coolWhiteCompensation = settings.value(COOL_WHITE_COMPENSATION_KEY, true).toBool();
+    const auto coolWhiteList = settings.value(COOL_WHITE_LOCATIONS_KEY).toStringList();
+    for (const auto &loc : coolWhiteList)
+        coolWhiteLocations.insert(loc.toStdString());
+
+    migrateCoolWhiteCompensation();
+
     colorTemperatureIndex = std::clamp(
             settings.value(COLOR_TEMPERATURE_KEY, colorTemperatureIndex).toInt(),
             0,
-            static_cast<int>(std::extent_v<decltype(colorTemperatureFactors)>)
+            static_cast<int>(std::extent_v<decltype(colorTemperatureFactors)>) - 1
     );
 
     smoothing = settings.value(SMOOTHING_KEY, false).toBool();
@@ -282,17 +288,60 @@ LedRange Settings::findRange(const RegionMap &map, const std::string &location)
     return (entry != std::end(map)) ? (entry->second) : (LedRange{});
 }
 
-bool Settings::compensateCoolWhite() const noexcept
+bool Settings::compensateCoolWhite(const std::string &location) const
 {
-    return coolWhiteCompensation;
+    return coolWhiteLocations.count(location) != 0;
 }
 
-void Settings::setCoolWhiteCompensation(bool value)
+void Settings::setCoolWhiteCompensation(const std::string &location, bool value)
 {
-    coolWhiteCompensation = value;
-    settings.setValue(COOL_WHITE_COMPENSATION_KEY, coolWhiteCompensation);
+    if (value)
+        coolWhiteLocations.insert(location);
+    else
+        coolWhiteLocations.erase(location);
+
+    syncCoolWhiteLocations();
+}
+
+void Settings::syncCoolWhiteLocations()
+{
+    QStringList value;
+    for (const auto &loc : coolWhiteLocations)
+        value.append(QString::fromStdString(loc));
+
+    settings.setValue(COOL_WHITE_LOCATIONS_KEY, value);
 
     emit settingsChanged();
+}
+
+// Cool white compensation used to be a single global switch defaulting to on. It is now per
+// controller and defaults to off, so the old value has to be turned into an explicit entry for
+// every controller the old setting applied to, or those controllers would change appearance.
+void Settings::migrateCoolWhiteCompensation()
+{
+    const auto hasLegacyFlag = settings.contains(COOL_WHITE_COMPENSATION_KEY);
+
+    // The compensation moved from one global flag to a per location list. The flag defaulted to
+    // on and was only written once it had been toggled, so an ini that predates the list and
+    // carries no flag was running with the compensation on and has to keep it. Once the list has
+    // been written there is nothing left to migrate.
+    if (!hasLegacyFlag && settings.contains(COOL_WHITE_LOCATIONS_KEY))
+        return;
+
+    if (!hasLegacyFlag || settings.value(COOL_WHITE_COMPENSATION_KEY).toBool())
+    {
+        // Every location carrying configuration, not just the selected ones: an unselected
+        // controller keeps its regions and must look the same when it is selected again.
+        coolWhiteLocations.insert(std::begin(selectedControllers), std::end(selectedControllers));
+        coolWhiteLocations.insert(std::begin(zoneMappingLocations), std::end(zoneMappingLocations));
+
+        for (const auto *map : {&topRegions, &bottomRegions, &leftRegions, &rightRegions})
+            for (const auto &region : *map)
+                coolWhiteLocations.insert(region.first);
+    }
+
+    settings.remove(COOL_WHITE_COMPENSATION_KEY);
+    syncCoolWhiteLocations();
 }
 
 int Settings::colorTemperatureFactorIndex() const noexcept

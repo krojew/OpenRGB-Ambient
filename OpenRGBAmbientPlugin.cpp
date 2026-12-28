@@ -4,6 +4,7 @@
 
 #include "ColorConversion.h"
 #include "LedUpdateEvent.h"
+#include "ScRgbDecode.h"
 #include "ZoneMapping.h"
 #include "ReleaseWrapper.h"
 #include "ScreenCapture.h"
@@ -30,7 +31,7 @@ namespace
             {
                 // A critical shutdown skips the query phase entirely and only sends WM_ENDSESSION, so
                 // both messages have to turn the LEDs off. WM_ENDSESSION with wParam FALSE means the
-                // session end was cancelled and the machine keeps running.
+                // session end was canceled and the machine keeps running.
                 if (uMsg == WM_ENDSESSION && wParam == FALSE)
                     plugin->resumeCapture();
                 else
@@ -186,6 +187,30 @@ void OpenRGBAmbientPlugin::setPauseCapture(bool enabled)
     pauseCapture = enabled;
 }
 
+// Per-channel gains applied to one controller's colors. Every term is resolved per location, so a
+// setting can be moved from global to per controller by changing only the lookup it uses here.
+std::array<float, 3> OpenRGBAmbientPlugin::colorFactorsFor(const std::string &location) const
+{
+    auto colorFactors = colorTemperatureFactors[settings->colorTemperatureFactorIndex()];
+
+    // Cool white LEDs render white with a blue cast, which scaling blue down cancels.
+    if (settings->compensateCoolWhite(location))
+        colorFactors[2] *= coolWhiteBlueScale;
+
+    if (settings->colorCorrectionEnabled())
+    {
+        const auto wall = settings->wallColor();
+        const auto wallR = static_cast<float>(wall.red());
+        const auto wallG = static_cast<float>(wall.green());
+        const auto wallB = static_cast<float>(wall.blue());
+        if (wallR > 0) colorFactors[0] *= 255.0f / wallR;
+        if (wallG > 0) colorFactors[1] *= 255.0f / wallG;
+        if (wallB > 0) colorFactors[2] *= 255.0f / wallB;
+    }
+
+    return colorFactors;
+}
+
 void OpenRGBAmbientPlugin::updateProcessors()
 {
     // A device list update can arrive while the session is ending; rebuilding here would restart
@@ -197,25 +222,10 @@ void OpenRGBAmbientPlugin::updateProcessors()
 
     processors.clear();
 
-    const auto blueCompensation = settings->compensateCoolWhite() ? coolWhiteBlueScale : 1.f;
     const auto smoothTransitions = settings->smoothTransitions();
     const auto smoothTransitionsWeight = settings->smoothTransitionsWeight();
 
-    auto colorFactors = colorTemperatureFactors[settings->colorTemperatureFactorIndex()];
-    colorFactors[2] *= blueCompensation;
-
     const bool colorCorrectionOn = settings->colorCorrectionEnabled();
-
-    if (colorCorrectionOn)
-    {
-        const auto wall = settings->wallColor();
-        const float wallR = static_cast<float>(wall.red());
-        const float wallG = static_cast<float>(wall.green());
-        const float wallB = static_cast<float>(wall.blue());
-        if (wallR > 0) colorFactors[0] *= 255.0f / wallR;
-        if (wallG > 0) colorFactors[1] *= 255.0f / wallG;
-        if (wallB > 0) colorFactors[2] *= 255.0f / wallB;
-    }
 
     const float saturation = colorCorrectionOn ? settings->saturationBoost() : 1.0f;
     const bool hasSaturation = saturation != 1.0f;
@@ -234,6 +244,8 @@ void OpenRGBAmbientPlugin::updateProcessors()
             if (reason == RGBCONTROLLER_UPDATE_REASON_CONFIGUREZONE || reason == RGBCONTROLLER_UPDATE_REASON_CONFIGUREDEVICE)
                 QMetaObject::invokeMethod(static_cast<Settings *>(settings), &Settings::settingsChanged, Qt::QueuedConnection);
         }, settings);
+
+        const auto colorFactors = colorFactorsFor(controller->GetLocation());
 
         auto makeProcessor = [&](auto cpp) {
             if (hasBrightness)
@@ -272,14 +284,19 @@ void OpenRGBAmbientPlugin::startCapture()
             {
                 limiter.sleep();
 
-                if (!capture.grabContent())
+                // Latched once so the frame that is copied and the frame that is read back are
+                // decided by the same value; a toggle in between would preview a frame whose
+                // middle was never brought across.
+                const auto showPreview = preview.load();
+
+                if (!capture.grabContent(showPreview))
                 {
                     std::this_thread::sleep_for(1ms);
                     continue;
                 }
 
                 const auto image = capture.getScreen();
-                processImage(image);
+                processImage(image, capture.getSdrWhiteScale(), showPreview);
             }
         }
         catch (const std::exception &)
@@ -326,7 +343,7 @@ void OpenRGBAmbientPlugin::turnOffLeds()
         return;
 
     // Latch before writing black. Capture posts LED updates to the event loop, and the ones already
-    // queued when the capture thread stops would otherwise be delivered afterwards and light the LEDs
+    // queued when the capture thread stops would otherwise be delivered afterward and light the LEDs
     // back up. The latch also makes repeated shutdown notifications cheap.
     if (ledsOff.exchange(true))
         return;
@@ -349,7 +366,8 @@ void OpenRGBAmbientPlugin::turnOffLeds()
     std::this_thread::sleep_for(100ms);
 }
 
-void OpenRGBAmbientPlugin::processImage(const std::shared_ptr<ID3D11Texture2D> &image)
+void OpenRGBAmbientPlugin::processImage(const std::shared_ptr<ID3D11Texture2D> &image, float sdrWhiteScale,
+                                        bool showPreview)
 {
     D3D11_TEXTURE2D_DESC desc;
     image->GetDesc(&desc);
@@ -364,41 +382,81 @@ void OpenRGBAmbientPlugin::processImage(const std::shared_ptr<ID3D11Texture2D> &
 
     const auto context = releasing(pContext);
 
+    // A failed map leaves pData and RowPitch untouched, so there is nothing to read and nothing
+    // to unmap.
     D3D11_MAPPED_SUBRESOURCE mapped;
-    context->Map(image.get(), 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(context->Map(image.get(), 0, D3D11_MAP_READ, 0, &mapped)))
+        return;
 
     // If width = 1920 and bytesPerPixel = 4, a tightly packed buffer would have RowPitch = 7680 bytes.
     // But a GPU might align rows to 8192 bytes, so RowPitch = 8192. Then stridePixels = 8192 / 4 = 2048.
     // To index pixel (x, y), you must use data[y * stridePixels + x], not data[y * width + x].
-    const int stridePixels = static_cast<int>(mapped.RowPitch) / 4;
+    const int bytesPerPixel = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8 : 4;
+    const int stridePixels = static_cast<int>(mapped.RowPitch) / bytesPerPixel;
+
+    const int width = static_cast<int>(desc.Width);
+    const int height = static_cast<int>(desc.Height);
 
     // When preview is enabled, process frames in real-time even if settings tab is visible (pauseCapture set).
-    if (!pauseCapture || preview)
+    if (!pauseCapture || showPreview)
     {
-        if (desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM)
+        // The surface format says how the pixels are encoded: floating point is scRGB, which only
+        // an HDR output produces, and the unsigned normalized formats carry sRGB.
+        switch (desc.Format)
         {
-            for (const auto &processor : processors)
-            {
-                processor->processHdrImage(static_cast<const std::uint32_t *>(mapped.pData), static_cast<int>(desc.Width), static_cast<int>(desc.Height), stridePixels);
-            }
-        }
-        else
-        {
-            for (const auto &processor : processors)
-            {
-                processor->processSdrImage(static_cast<const uchar *>(mapped.pData), static_cast<int>(desc.Width), static_cast<int>(desc.Height), stridePixels);
-            }
+            case DXGI_FORMAT_R16G16B16A16_FLOAT:
+                for (const auto &processor : processors)
+                    processor->processScRgbImage(static_cast<const std::uint16_t *>(mapped.pData), width, height, stridePixels, sdrWhiteScale);
+                break;
+
+            case DXGI_FORMAT_R10G10B10A2_UNORM:
+                for (const auto &processor : processors)
+                    processor->processTenBitImage(static_cast<const std::uint32_t *>(mapped.pData), width, height, stridePixels);
+                break;
+
+            default:
+                for (const auto &processor : processors)
+                    processor->processSdrImage(static_cast<const uchar *>(mapped.pData), width, height, stridePixels);
+                break;
         }
     }
 
-    if (preview)
+    if (showPreview)
     {
-        const int srcW = static_cast<int>(desc.Width);
-        const int srcH = static_cast<int>(desc.Height);
+        const int srcW = width;
+        const int srcH = height;
         constexpr int dstW = 320;
         const int dstH = srcW > 0 ? dstW * srcH / srcW : 180;
 
-        if (desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM)
+        if (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT)
+        {
+            const auto *table = halfToFloatTable();
+            const auto *hdrData = static_cast<const std::uint16_t *>(mapped.pData);
+            const auto inverse = sdrWhiteScale > 0.0f ? 1.0f / sdrWhiteScale : 1.0f;
+
+            QImage previewImg{dstW, dstH, QImage::Format_RGB32};
+            for (int y = 0; y < dstH; ++y)
+            {
+                const int srcY = y * srcH / dstH;
+                auto *line = reinterpret_cast<QRgb *>(previewImg.scanLine(y));
+                for (int x = 0; x < dstW; ++x)
+                {
+                    const int srcX = x * srcW / dstW;
+                    const auto *pixel = hdrData + (static_cast<std::size_t>(srcY) * stridePixels + srcX) * 4;
+
+                    auto red = table[pixel[0]] * inverse;
+                    auto green = table[pixel[1]] * inverse;
+                    auto blue = table[pixel[2]] * inverse;
+                    normalizeHighlights(red, green, blue);
+
+                    line[x] = qRgb(static_cast<int>(linearToSrgb255(red)),
+                                   static_cast<int>(linearToSrgb255(green)),
+                                   static_cast<int>(linearToSrgb255(blue)));
+                }
+            }
+            emit previewUpdated(previewImg);
+        }
+        else if (desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM)
         {
             const auto *hdrData = static_cast<const std::uint32_t *>(mapped.pData);
             QImage previewImg{dstW, dstH, QImage::Format_RGB32};

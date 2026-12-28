@@ -1,3 +1,17 @@
+# [4.1.0]
+
+* Cool white LED compensation is now set per device instead of globally.
+* Correct colors on HDR displays, unaffected by the Windows SDR content brightness setting.
+* Only the sampled screen edges are read back from the GPU, lowering capture cost.
+* Turning HDR on or off is picked up without restarting OpenRGB.
+* Fixed a per-frame resource leak in screen capture.
+* Fixed colors wrapping to dark when color correction pushed a channel past full scale.
+* Fixed brightness compounding frame over frame, leaving the LEDs far darker than the setting,
+  when smooth transitions were on.
+* Cool white compensation configured before this version is carried over to the per device setting.
+* Smooth transitions now reach their target color instead of settling short of it, which left
+  the LEDs dim and, at low weights, kept dark colors from lighting at all.
+
 # [4.0.3]
 
 * OpenRGB 1.1 compatibility.

@@ -31,12 +31,27 @@ struct SmoothingColorPostProcessor
 {
     float weight;
 
+    // The blend is rounded, and a step too small to change the stored value still moves by one
+    // count. Both matter because the result is fed back in as the previous frame: truncation
+    // alone biases every step downward and stalls a static full white on 244, and even rounded,
+    // the filter stops once it is within half a count per frame of the target - short of it by
+    // up to 0.5 / weight. At weight 0.05 a target of 10 never leaves 0.
     [[nodiscard]] inline RGBColor process(uchar red, uchar green, uchar blue, RGBColor previous) const noexcept {
         const auto previousWeight = 1 - weight;
+        const auto blend = [&](uchar current, uchar earlier) -> uchar {
+            const auto mixed = std::clamp(current * weight + earlier * previousWeight + 0.5f, 0.0f, 255.0f);
+            const auto result = static_cast<uchar>(mixed);
+
+            if (result != earlier || current == earlier)
+                return result;
+
+            return current > earlier ? earlier + 1 : earlier - 1;
+        };
+
         return ToRGBColor(
-                static_cast<uchar>(red * weight + RGBGetRValue(previous) * previousWeight),
-                static_cast<uchar>(green * weight + RGBGetGValue(previous) * previousWeight),
-                static_cast<uchar>(blue * weight + RGBGetBValue(previous) * previousWeight)
+                blend(red, RGBGetRValue(previous)),
+                blend(green, RGBGetGValue(previous)),
+                blend(blue, RGBGetBValue(previous))
         );
     }
 };
@@ -63,12 +78,16 @@ struct BrightnessColorPostProcessor
     float brightness;  // [0.0, 1.0]; 1.0 = full brightness, 0.0 = off
     Inner inner;
 
+    // The incoming sample is scaled, not the result. The result is also the previous frame that
+    // the smoothing stage reads back, so scaling it would re-apply the factor on every frame and
+    // settle far below the requested brightness - at weight 0.09 and brightness 0.42, on 14
+    // instead of 107.
     [[nodiscard]] inline RGBColor process(uchar red, uchar green, uchar blue, RGBColor previous) const noexcept {
-        const RGBColor result = inner.process(red, green, blue, previous);
-        return ToRGBColor(
-                static_cast<uchar>(RGBGetRValue(result) * brightness),
-                static_cast<uchar>(RGBGetGValue(result) * brightness),
-                static_cast<uchar>(RGBGetBValue(result) * brightness)
+        return inner.process(
+                static_cast<uchar>(red * brightness),
+                static_cast<uchar>(green * brightness),
+                static_cast<uchar>(blue * brightness),
+                previous
         );
     }
 };

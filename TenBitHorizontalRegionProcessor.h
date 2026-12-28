@@ -1,11 +1,9 @@
-//
-// Created by Kamil Rojewski on 18.07.2021.
-//
+#ifndef OPENRGB_AMBIENT_TENBITHORIZONTALREGIONPROCESSOR_H
+#define OPENRGB_AMBIENT_TENBITHORIZONTALREGIONPROCESSOR_H
 
-#ifndef OPENRGB_AMBIENT_HDRHORIZONTALREGIONPROCESSOR_H
-#define OPENRGB_AMBIENT_HDRHORIZONTALREGIONPROCESSOR_H
-
+#include <algorithm>
 #include <array>
+#include <cstdint>
 
 #include <QtGlobal>
 
@@ -13,14 +11,18 @@
 
 #include "ColorPostProcessor.h"
 
+// Ten bit sRGB surface, as desktop duplication delivers for an output in
+// DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709. Channels carry the same transfer function as the eight
+// bit path, so dropping two bits is the whole conversion.
 template<ColorPostProcessor CPP>
-class HdrHorizontalRegionProcessor final
+class TenBitHorizontalRegionProcessor final
 {
 public:
-    HdrHorizontalRegionProcessor(int samples, std::array<float, 3> colorFactors, CPP colorPostProcessor)
+    TenBitHorizontalRegionProcessor(int samples, std::array<float, 3> colorFactors, CPP colorPostProcessor, bool reversed = false)
             : samples{samples}
             , colorFactors(colorFactors)
             , colorPostProcessor{colorPostProcessor}
+            , reversed{reversed}
     {
     }
 
@@ -32,6 +34,10 @@ public:
 
         const auto sampleWidth = width / samples;
         const auto samplePixels = sampleWidth * height;
+
+        if (samplePixels <= 0) {
+            return;
+        }
 
         for (auto sample = 0; sample < samples; ++sample)
         {
@@ -55,11 +61,16 @@ public:
                 }
             }
 
-            result[samples - sample - 1] = colorPostProcessor.process(
-                    static_cast<uchar>(red * colorFactors[0] / samplePixels / 4),
-                    static_cast<uchar>(green * colorFactors[1] / samplePixels / 4),
-                    static_cast<uchar>(blue * colorFactors[2] / samplePixels / 4),
-                    result[samples - sample - 1]
+            const float avgR = red   * colorFactors[0] / samplePixels / 4;
+            const float avgG = green * colorFactors[1] / samplePixels / 4;
+            const float avgB = blue  * colorFactors[2] / samplePixels / 4;
+            // result doubles as the previous frame for the post-processor, so each sample must keep a fixed LED index
+            const auto index = reversed ? sample : samples - sample - 1;
+            result[index] = colorPostProcessor.process(
+                    static_cast<uchar>(std::clamp(avgR, 0.0f, 255.0f)),
+                    static_cast<uchar>(std::clamp(avgG, 0.0f, 255.0f)),
+                    static_cast<uchar>(std::clamp(avgB, 0.0f, 255.0f)),
+                    result[index]
             );
         }
     }
@@ -68,6 +79,7 @@ private:
     int samples = 0;
     std::array<float, 3> colorFactors;
     CPP colorPostProcessor;
+    bool reversed = false;
 };
 
-#endif //OPENRGB_AMBIENT_HDRHORIZONTALREGIONPROCESSOR_H
+#endif //OPENRGB_AMBIENT_TENBITHORIZONTALREGIONPROCESSOR_H

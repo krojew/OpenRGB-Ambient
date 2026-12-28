@@ -36,6 +36,15 @@ RegionsWidget::RegionsWidget(OpenRGBPluginAPIInterface *pluginInterface, Setting
     radioLayout->addStretch();
     mainLayout->addLayout(radioLayout);
 
+    coolWhiteCheck = new QCheckBox{"Cool white LED compensation"};
+    coolWhiteCheck->setToolTip("Scales blue down for devices whose LEDs render white with a blue cast.");
+    coolWhiteCheck->setEnabled(false);
+    connect(coolWhiteCheck, &QCheckBox::toggled, this, [this](bool checked) {
+        if (!currentLocation.empty())
+            this->settings.setCoolWhiteCompensation(currentLocation, checked);
+    });
+    mainLayout->addWidget(coolWhiteCheck);
+
     // Standard mapping container
     standardContainer = new QWidget{};
     const auto standardLayout = new QFormLayout{standardContainer};
@@ -133,7 +142,13 @@ void RegionsWidget::selectController(const QString &location)
         return c->GetLocation() == currentLocation;
     });
 
-    // Restore mapping mode for this controller without triggering a settings write
+    // Restore this controller's settings without triggering a settings write
+    {
+        const QSignalBlocker b3{coolWhiteCheck};
+        coolWhiteCheck->setEnabled(!currentLocation.empty());
+        coolWhiteCheck->setChecked(settings.compensateCoolWhite(currentLocation));
+    }
+
     {
         const QSignalBlocker b1{standardRadio};
         const QSignalBlocker b2{zoneRadio};
@@ -256,7 +271,7 @@ void RegionsWidget::rebuildZoneRows()
         enabledCheck->setChecked(zoneEnabled);
         headerLayout->addWidget(enabledCheck);
 
-        // Controls after the checkbox — greyed out when zone is disabled
+        // Controls after the checkbox — grayed out when zone is disabled
         const auto zoneControlsWidget = new QWidget{};
         const auto zoneControlsLayout = new QHBoxLayout{zoneControlsWidget};
         zoneControlsLayout->setContentsMargins(0, 0, 0, 0);
@@ -293,7 +308,7 @@ void RegionsWidget::rebuildZoneRows()
 
         zonesLayout->addRow(headerWidget);
 
-        // --- Part rows container — greyed out when zone is disabled ---
+        // --- Part rows container — grayed out when zone is disabled ---
         const auto partsContainer = new QWidget{};
         const auto partsLayout    = new QVBoxLayout{partsContainer};
         partsLayout->setContentsMargins(0, 0, 0, 0);

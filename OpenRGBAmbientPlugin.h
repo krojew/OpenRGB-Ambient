@@ -98,12 +98,14 @@ private:
 
     void destroyEndSessionWindow();
 
-    void processImage(const std::shared_ptr<ID3D11Texture2D> &image);
+    void processImage(const std::shared_ptr<ID3D11Texture2D> &image, float sdrWhiteScale, bool showPreview);
     void processUpdate(const LedUpdateEvent &event);
 
     template<ColorPostProcessor CPP>
     std::unique_ptr<ImageProcessorBase> createProcessor(RGBControllerInterface* controller,
                                                         std::array<float, 3> colorFactors, CPP colorPostProcessor);
+
+    [[nodiscard]] std::array<float, 3> colorFactorsFor(const std::string &location) const;
 };
 
 #endif //OPENRGB_AMBIENT_OPENRGBAMBIENTPLUGIN_H

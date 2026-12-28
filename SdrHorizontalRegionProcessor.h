@@ -34,6 +34,11 @@ public:
         const auto sampleWidth = width / samples;
         const auto samplePixels = sampleWidth * height;
 
+        // More LEDs than pixels across the strip leaves nothing to average.
+        if (samplePixels <= 0) {
+            return;
+        }
+
         for (auto sample = 0; sample < samples; ++sample)
         {
             uint red = 0;

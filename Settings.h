@@ -54,8 +54,8 @@ public:
     void setMonitorAdapter(int index);
     void setMonitorOutput(int index);
 
-    [[nodiscard]] bool compensateCoolWhite() const noexcept;
-    void setCoolWhiteCompensation(bool value);
+    [[nodiscard]] bool compensateCoolWhite(const std::string &location) const;
+    void setCoolWhiteCompensation(const std::string &location, bool value);
 
     [[nodiscard]] int colorTemperatureFactorIndex() const noexcept;
     void setColorTemperatureFactorIndex(int index);
@@ -88,6 +88,7 @@ private:
     static QString SELECTED_CONTROLLERS_KEY;
     static QString CONTROLLER_REGIONS_KEY;
     static QString COOL_WHITE_COMPENSATION_KEY;
+    static QString COOL_WHITE_LOCATIONS_KEY;
     static QString COLOR_TEMPERATURE_KEY;
     static QString SMOOTHING_KEY;
     static QString SMOOTHING_WEIGHT_KEY;
@@ -116,6 +117,7 @@ private:
     std::unordered_set<std::string> selectedControllers;
     std::unordered_set<std::string> disabledZones;         // key: "location|zoneName"
     std::unordered_set<std::string> zoneMappingLocations;  // locations using zone mapping mode
+    std::unordered_set<std::string> coolWhiteLocations;    // locations with cool white compensation on
 
     RegionMap topRegions;
     RegionMap bottomRegions;
@@ -126,8 +128,6 @@ private:
 
     int monitorAdapterIndex = 0;
     int monitorOutputIndex  = 0;
-
-    bool coolWhiteCompensation = true;
 
     int colorTemperatureIndex = 55; // 6500K
 
@@ -146,6 +146,8 @@ private:
     void syncMappingModes();
     void syncRegions(const RegionMap &map, const QString &key);
     void syncZoneMappings();
+    void syncCoolWhiteLocations();
+    void migrateCoolWhiteCompensation();
 
     static void fillRegions(RegionMap &map, const QVariantHash &data);
     [[nodiscard]] static LedRange findRange(const RegionMap &map, const std::string &location);

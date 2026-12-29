@@ -88,6 +88,28 @@ public:
     [[nodiscard]] float brightness(const std::string &location) const;
     void setBrightness(const std::string &location, float value);
 
+    // Caps how often one device is written to, in frames per second. Capture still runs at its own
+    // rate; frames beyond the cap are dropped for that device rather than queued, so the newest
+    // sample is always the one that goes out.
+    //
+    // Network-attached fixtures accept far fewer frames per second than the link can carry, and
+    // overshooting their limit costs latency instead of buying smoothness: the surplus sits in the
+    // fixture's receive queue, so the light runs behind the screen by however deep that queue is.
+    // A wired device has no such ceiling.
+    //
+    // Frames are captured at a fixed rate and nothing can be sent faster than they arrive, so the
+    // capture rate is also the ceiling for a device, and a device set to it is not held back at all.
+    static constexpr int captureRate   = 60;
+    static constexpr int minUpdateRate = 1;
+    static constexpr int maxUpdateRate = captureRate;
+
+    // Defaults, in Hz: a fixture reached over the network is capped, a wired one takes every frame.
+    static constexpr int networkUpdateRate = 30;
+    static constexpr int wiredUpdateRate   = captureRate;
+
+    [[nodiscard]] int updateRate(const std::string &location) const;
+    void setUpdateRate(const std::string &location, int hz);
+
     // The whole configuration, as written to the settings file and stored in an OpenRGB profile.
     [[nodiscard]] nlohmann::json toJson() const;
 
@@ -108,6 +130,7 @@ private:
     using RegionMap     = std::unordered_map<std::string, LedRange>;
     using ZonePartsMap  = std::unordered_map<std::string, std::vector<ZonePart>>; // key: "location|zoneName"
     using BrightnessMap = std::unordered_map<std::string, float>;
+    using UpdateRateMap = std::unordered_map<std::string, int>;
 
     filesystem::path settingsFile;
 
@@ -138,6 +161,7 @@ private:
     QColor wallColorValue             = Qt::white;
 
     BrightnessMap brightnessLevels;
+    UpdateRateMap updateRates;
 
     void sync();
 

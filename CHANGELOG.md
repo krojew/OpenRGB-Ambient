@@ -1,5 +1,10 @@
 # [4.2.0]
 
+* The number of frames per second sent to a device can be capped per device. Network fixtures
+  accept a limited rate, and sending faster than they can take makes the light run behind the
+  screen rather than look smoother, because the surplus waits in the fixture's receive queue.
+* Devices reached over the network default to 30 FPS. Wired devices default to the capture rate,
+  which sends every captured frame, as before.
 * Brightness is set per device instead of globally, and now goes up to 200%. Above 100% the
   sampled color is brightened and clipped at full scale, so dim scenes still light the strip.
 * Brightness configured before this version is carried over to the devices that were in use at

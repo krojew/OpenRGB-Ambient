@@ -77,6 +77,30 @@ RegionsWidget::RegionsWidget(OpenRGBPluginAPIInterface *pluginInterface, Setting
 
     mainLayout->addLayout(brightnessLayout);
 
+    // Update rate row, capping how often this device is written to
+    const auto updateRateLayout = new QHBoxLayout{};
+
+    updateRateLabel = new QLabel{"Max update rate"};
+    updateRateLabel->setEnabled(false);
+    updateRateLayout->addWidget(updateRateLabel);
+
+    updateRateSpin = new QSpinBox{};
+    updateRateSpin->setRange(Settings::minUpdateRate, Settings::maxUpdateRate);
+    updateRateSpin->setSuffix(" FPS");
+    updateRateSpin->setEnabled(false);
+    updateRateSpin->setToolTip("Caps how many frames per second are sent to this device. "
+                               "Network fixtures accept a limited rate, and sending faster makes "
+                               "them fall behind the screen instead of looking smoother. "
+                               "At the top of the range every captured frame is sent.");
+    connect(updateRateSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
+        if (!currentLocation.empty())
+            this->settings.setUpdateRate(currentLocation, value);
+    });
+    updateRateLayout->addWidget(updateRateSpin);
+    updateRateLayout->addStretch();
+
+    mainLayout->addLayout(updateRateLayout);
+
     // Standard mapping container
     standardContainer = new QWidget{};
     const auto standardLayout = new QFormLayout{standardContainer};
@@ -188,7 +212,16 @@ void RegionsWidget::selectController(const QString &location)
         brightnessSlider->setEnabled(!currentLocation.empty());
         brightnessSlider->setValue(percent);
         brightnessLabel->setEnabled(!currentLocation.empty());
+        brightnessValue->setEnabled(!currentLocation.empty());
         brightnessValue->setText(QString("%1%").arg(percent));
+    }
+
+    {
+        const QSignalBlocker b5{updateRateSpin};
+
+        updateRateSpin->setEnabled(!currentLocation.empty());
+        updateRateSpin->setValue(settings.updateRate(currentLocation));
+        updateRateLabel->setEnabled(!currentLocation.empty());
     }
 
     {

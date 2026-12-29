@@ -1,5 +1,7 @@
 #include <algorithm>
+#include <cmath>
 #include <fstream>
+#include <string_view>
 #include <system_error>
 
 #include <QSettings>
@@ -44,6 +46,30 @@ namespace
     constexpr auto SATURATION_BOOST_KEY = "saturation_boost";
     constexpr auto WALL_COLOR_KEY = "wall_color";
     constexpr auto BRIGHTNESS_LEVELS_KEY = "brightness_levels";
+    constexpr auto UPDATE_RATES_KEY = "update_rates";
+
+    // OpenRGB builds the location of a network-attached controller from its address. Most drivers
+    // prefix it, but some report a bare "<address>:<port>".
+    bool isNetworkLocation(const std::string &key)
+    {
+        for (const auto prefix : {"ip:", "e1.31:", "dmx:"})
+        {
+            if (key.starts_with(prefix))
+            {
+                return true;
+            }
+        }
+
+        const auto colon = key.find(':');
+        if (colon == std::string::npos || colon == 0)
+        {
+            return false;
+        }
+
+        const auto host = std::string_view{key}.substr(0, colon);
+        return host.find('.') != std::string_view::npos &&
+               host.find_first_not_of("0123456789.") == std::string_view::npos;
+    }
 
     // Brightness was one value for every device before it became per device.
     constexpr auto GLOBAL_BRIGHTNESS_ENABLED_KEY = "brightness_enabled";
@@ -188,6 +214,41 @@ namespace
             {
                 levels[locationKey(location)] = std::clamp(value.get<float>(), 0.0f, maximum);
             }
+        }
+    }
+
+    nlohmann::json updateRatesToJson(const std::unordered_map<std::string, int> &rates)
+    {
+        auto result = nlohmann::json::object();
+
+        for (const auto &[location, hz] : rates)
+        {
+            result[location] = hz;
+        }
+
+        return result;
+    }
+
+    void fillUpdateRates(std::unordered_map<std::string, int> &rates, const nlohmann::json &data)
+    {
+        rates.clear();
+
+        if (!data.is_object())
+        {
+            return;
+        }
+
+        for (const auto &[location, value] : data.items())
+        {
+            if (!value.is_number())
+            {
+                continue;
+            }
+
+            // A document holding a rate this build cannot produce is brought into range rather
+            // than dropped, which would silently return the device to its default.
+            const auto hz = static_cast<int>(std::lround(value.get<double>()));
+            rates[locationKey(location)] = std::clamp(hz, Settings::minUpdateRate, Settings::maxUpdateRate);
         }
     }
 
@@ -505,6 +566,24 @@ void Settings::setBrightness(const std::string &location, float value)
     sync();
 }
 
+int Settings::updateRate(const std::string &location) const
+{
+    const auto key = locationKey(location);
+    const auto entry = updateRates.find(key);
+    if (entry != std::end(updateRates))
+    {
+        return entry->second;
+    }
+
+    return isNetworkLocation(key) ? networkUpdateRate : wiredUpdateRate;
+}
+
+void Settings::setUpdateRate(const std::string &location, int hz)
+{
+    updateRates[locationKey(location)] = std::clamp(hz, minUpdateRate, maxUpdateRate);
+    sync();
+}
+
 nlohmann::json Settings::toJson() const
 {
     nlohmann::json data;
@@ -538,6 +617,7 @@ nlohmann::json Settings::toJson() const
     data[SATURATION_BOOST_KEY] = saturationBoostValue;
     data[WALL_COLOR_KEY] = static_cast<unsigned>(wallColorValue.rgb());
     data[BRIGHTNESS_LEVELS_KEY] = brightnessToJson(brightnessLevels);
+    data[UPDATE_RATES_KEY] = updateRatesToJson(updateRates);
 
     return data;
 }
@@ -608,6 +688,7 @@ void Settings::applyJson(const nlohmann::json &data)
         wallColorValue = QColor::fromRgb(readValue(data, WALL_COLOR_KEY, defaultWallColor));
 
         fillBrightness(brightnessLevels, data.value(BRIGHTNESS_LEVELS_KEY, nlohmann::json::object()), maxBrightness);
+        fillUpdateRates(updateRates, data.value(UPDATE_RATES_KEY, nlohmann::json::object()));
 
         // A document from before the setting moved onto each device carries a single level, which
         // only applied when its own switch was on. Every device in use at the time gets that level.

@@ -1,6 +1,7 @@
 #ifndef OPENRGB_AMBIENT_IMAGEPROCESSOR_H
 #define OPENRGB_AMBIENT_IMAGEPROCESSOR_H
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -50,9 +51,13 @@ public:
                    std::array<float, 3> colorFactors,
                    CPP colorPostProcessor,
                    bool useZoneMapping,
-                   QObject *eventReceiver)
+                   QObject *eventReceiver,
+                   std::chrono::nanoseconds minSendInterval = std::chrono::nanoseconds::zero())
             : controllerLocation{std::move(controllerLocation)}
             , eventReceiver{eventReceiver}
+            , minSendInterval{minSendInterval}
+            // Due immediately, so the first captured frame is sent without waiting out an interval.
+            , nextSend{std::chrono::steady_clock::now()}
             // Ranges come from the saved configuration and can name LEDs the device does not
             // have, overlap each other, or run backwards. Clamping every range to the device here
             // keeps min(from, to) + length within the color buffer whatever the file holds;
@@ -203,13 +208,34 @@ private:
         return std::min(range.from, range.to);
     }
 
-    void postColors() const
+    void postColors()
     {
+        // A frame arriving before its slot is dropped rather than held back, so what reaches the
+        // device is always the newest sample. Slots advance on a fixed schedule instead of from
+        // the last frame that went out: measuring from the last one would add that frame's share
+        // of capture and processing jitter to every interval, which rounds the achieved rate down
+        // to the next whole number of capture frames.
+        if (minSendInterval > std::chrono::nanoseconds::zero())
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (now < nextSend)
+                return;
+
+            nextSend += minSendInterval;
+
+            // More than a whole interval behind, after a stall or a capture restart: pick the
+            // schedule up from here rather than firing the backlog as a burst.
+            if (nextSend < now)
+                nextSend = now + minSendInterval;
+        }
+
         QCoreApplication::postEvent(eventReceiver, new LedUpdateEvent{controllerLocation, colors});
     }
 
     std::string controllerLocation;
     QObject *eventReceiver;
+    std::chrono::nanoseconds minSendInterval;
+    std::chrono::steady_clock::time_point nextSend;
     bool useZoneMapping = false;
 
     LedRange topRange;

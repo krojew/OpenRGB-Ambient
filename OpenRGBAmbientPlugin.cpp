@@ -24,6 +24,16 @@ const TCHAR *OpenRGBAmbientPlugin::END_SESSION_WND_CLASS = TEXT("OpenRGBAmbientP
 
 namespace
 {
+    // Zero means the device takes every captured frame, which is what a rate at or above the
+    // capture rate asks for: frames cannot be sent faster than they arrive.
+    std::chrono::nanoseconds sendInterval(int hz)
+    {
+        if (hz <= 0 || hz >= Settings::captureRate)
+            return std::chrono::nanoseconds::zero();
+
+        return std::chrono::nanoseconds{std::chrono::nanoseconds::period::den / hz};
+    }
+
     LRESULT CALLBACK EndSessionWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
     {
         if (uMsg == WM_QUERYENDSESSION || uMsg == WM_ENDSESSION)
@@ -329,7 +339,7 @@ void OpenRGBAmbientPlugin::startCapture()
         try
         {
             ScreenCapture capture{adapterIdx, outputIdx};
-            Limiter limiter{60};
+            Limiter limiter{static_cast<float>(Settings::captureRate)};
 
             while (!stopFlag.load())
             {
@@ -633,6 +643,7 @@ std::unique_ptr<ImageProcessorBase> OpenRGBAmbientPlugin::createProcessor(
             colorFactors,
             colorPostProcessor,
             settings->getMappingMode(location) == MappingMode::Zone,
-            this
+            this,
+            sendInterval(settings->updateRate(location))
     );
 }

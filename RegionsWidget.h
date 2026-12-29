@@ -11,6 +11,7 @@ class QFormLayout;
 class QLabel;
 class QRadioButton;
 class QSlider;
+class QSpinBox;
 class RegionWidget;
 class Settings;
 
@@ -45,6 +46,8 @@ private:
     QLabel      *brightnessLabel   = nullptr;
     QLabel      *brightnessValue   = nullptr;
     QSlider     *brightnessSlider  = nullptr;
+    QLabel      *updateRateLabel   = nullptr;
+    QSpinBox    *updateRateSpin    = nullptr;
     QWidget     *standardContainer = nullptr;
     QWidget     *zoneContainer     = nullptr;
     QWidget     *zonesContainer    = nullptr;

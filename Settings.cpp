@@ -15,8 +15,9 @@
 namespace
 {
     // Stamped on every document so a later version can tell which layout it is reading. Absent and
-    // unknown keys already fall back to their defaults, so version 1 needs no conversion.
-    constexpr int SETTINGS_VERSION = 1;
+    // unknown keys fall back to their defaults, and the one key whose meaning changed - brightness,
+    // which moved from a single value to one per device - is converted on load.
+    constexpr int SETTINGS_VERSION = 2;
 
     // Writes are coalesced, so dragging a slider does not rewrite the file once per step.
     constexpr int SAVE_DELAY_MS = 250;
@@ -42,8 +43,11 @@ namespace
     constexpr auto COLOR_CORRECTION_ENABLED_KEY = "color_correction_enabled";
     constexpr auto SATURATION_BOOST_KEY = "saturation_boost";
     constexpr auto WALL_COLOR_KEY = "wall_color";
-    constexpr auto BRIGHTNESS_ENABLED_KEY = "brightness_enabled";
-    constexpr auto BRIGHTNESS_VALUE_KEY = "brightness";
+    constexpr auto BRIGHTNESS_LEVELS_KEY = "brightness_levels";
+
+    // Brightness was one value for every device before it became per device.
+    constexpr auto GLOBAL_BRIGHTNESS_ENABLED_KEY = "brightness_enabled";
+    constexpr auto GLOBAL_BRIGHTNESS_VALUE_KEY = "brightness";
 
     constexpr auto TOP_KEY = "top";
     constexpr auto BOTTOM_KEY = "bottom";
@@ -153,6 +157,36 @@ namespace
             if (value.is_array() && value.size() >= 2 && value[0].is_number_integer() && value[1].is_number_integer())
             {
                 regions[locationKey(location)] = LedRange{value[0].get<int>(), value[1].get<int>()};
+            }
+        }
+    }
+
+    nlohmann::json brightnessToJson(const std::unordered_map<std::string, float> &levels)
+    {
+        auto result = nlohmann::json::object();
+
+        for (const auto &[location, level] : levels)
+        {
+            result[location] = level;
+        }
+
+        return result;
+    }
+
+    void fillBrightness(std::unordered_map<std::string, float> &levels, const nlohmann::json &data, float maximum)
+    {
+        levels.clear();
+
+        if (!data.is_object())
+        {
+            return;
+        }
+
+        for (const auto &[location, value] : data.items())
+        {
+            if (value.is_number())
+            {
+                levels[locationKey(location)] = std::clamp(value.get<float>(), 0.0f, maximum);
             }
         }
     }
@@ -459,25 +493,15 @@ void Settings::setWallColor(QColor color)
     sync();
 }
 
-bool Settings::brightnessEnabled() const noexcept
+float Settings::brightness(const std::string &location) const
 {
-    return brightnessEnabledValue;
+    const auto entry = brightnessLevels.find(locationKey(location));
+    return (entry != std::end(brightnessLevels)) ? (entry->second) : (1.0f);
 }
 
-void Settings::setBrightnessEnabled(bool value)
+void Settings::setBrightness(const std::string &location, float value)
 {
-    brightnessEnabledValue = value;
-    sync();
-}
-
-float Settings::brightness() const noexcept
-{
-    return brightnessValue;
-}
-
-void Settings::setBrightness(float value)
-{
-    brightnessValue = std::clamp(value, 0.0f, 1.0f);
+    brightnessLevels[locationKey(location)] = std::clamp(value, 0.0f, maxBrightness);
     sync();
 }
 
@@ -513,8 +537,7 @@ nlohmann::json Settings::toJson() const
     data[COLOR_CORRECTION_ENABLED_KEY] = colorCorrectionEnabledValue;
     data[SATURATION_BOOST_KEY] = saturationBoostValue;
     data[WALL_COLOR_KEY] = static_cast<unsigned>(wallColorValue.rgb());
-    data[BRIGHTNESS_ENABLED_KEY] = brightnessEnabledValue;
-    data[BRIGHTNESS_VALUE_KEY] = brightnessValue;
+    data[BRIGHTNESS_LEVELS_KEY] = brightnessToJson(brightnessLevels);
 
     return data;
 }
@@ -584,8 +607,19 @@ void Settings::applyJson(const nlohmann::json &data)
         saturationBoostValue = std::clamp(readValue(data, SATURATION_BOOST_KEY, 1.0f), 0.0f, MAX_SATURATION_BOOST);
         wallColorValue = QColor::fromRgb(readValue(data, WALL_COLOR_KEY, defaultWallColor));
 
-        brightnessEnabledValue = readValue(data, BRIGHTNESS_ENABLED_KEY, false);
-        brightnessValue = std::clamp(readValue(data, BRIGHTNESS_VALUE_KEY, 1.0f), 0.0f, 1.0f);
+        fillBrightness(brightnessLevels, data.value(BRIGHTNESS_LEVELS_KEY, nlohmann::json::object()), maxBrightness);
+
+        // A document from before the setting moved onto each device carries a single level, which
+        // only applied when its own switch was on. Every device in use at the time gets that level.
+        if (!data.contains(BRIGHTNESS_LEVELS_KEY) && readValue(data, GLOBAL_BRIGHTNESS_ENABLED_KEY, false))
+        {
+            const auto level = std::clamp(readValue(data, GLOBAL_BRIGHTNESS_VALUE_KEY, 1.0f), 0.0f, maxBrightness);
+
+            for (const auto &location : selectedControllers)
+            {
+                brightnessLevels[location] = level;
+            }
+        }
     }
     catch (const nlohmann::json::exception &)
     {
@@ -855,8 +889,15 @@ bool Settings::importLegacySettings(const filesystem::path &legacyFile)
     saturationBoostValue = std::clamp(legacy.value(LEGACY_SATURATION_BOOST_KEY, 1.0f).toFloat(), 0.0f, MAX_SATURATION_BOOST);
     wallColorValue = QColor::fromRgb(legacy.value(LEGACY_WALL_COLOR_KEY, QColor{Qt::white}.rgb()).toUInt());
 
-    brightnessEnabledValue = legacy.value(LEGACY_BRIGHTNESS_ENABLED_KEY, false).toBool();
-    brightnessValue = std::clamp(legacy.value(LEGACY_BRIGHTNESS_VALUE_KEY, 1.0f).toFloat(), 0.0f, 1.0f);
+    if (legacy.value(LEGACY_BRIGHTNESS_ENABLED_KEY, false).toBool())
+    {
+        const auto level = std::clamp(legacy.value(LEGACY_BRIGHTNESS_VALUE_KEY, 1.0f).toFloat(), 0.0f, maxBrightness);
+
+        for (const auto &location : selectedControllers)
+        {
+            brightnessLevels[location] = level;
+        }
+    }
 
     return true;
 }

@@ -268,9 +268,6 @@ void OpenRGBAmbientPlugin::updateProcessors()
     const float saturation = colorCorrectionOn ? settings->saturationBoost() : 1.0f;
     const bool hasSaturation = saturation != 1.0f;
 
-    const bool hasBrightness = settings->brightnessEnabled() && settings->brightness() < 1.0f;
-    const float brightnessVal = settings->brightness();
-
     const auto &controllers = pluginApiPtr->GetRGBControllers();
     for (const auto controller : controllers)
     {
@@ -297,6 +294,9 @@ void OpenRGBAmbientPlugin::updateProcessors()
         }, settings);
 
         const auto colorFactors = colorFactorsFor(controller->GetLocation());
+
+        const auto brightnessVal = settings->brightness(controller->GetLocation());
+        const bool hasBrightness = brightnessVal != 1.0f;
 
         auto makeProcessor = [&](auto cpp) {
             if (hasBrightness)

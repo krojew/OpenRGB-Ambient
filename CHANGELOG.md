@@ -1,3 +1,10 @@
+# [4.2.0]
+
+* Brightness is set per device instead of globally, and now goes up to 200%. Above 100% the
+  sampled color is brightened and clipped at full scale, so dim scenes still light the strip.
+* Brightness configured before this version is carried over to the devices that were in use at
+  the time, and only when it was switched on.
+
 # [4.1.1]
 
 * A LED range set back to front, with the second slider left of the first, now drives that part of

@@ -81,11 +81,12 @@ public:
     [[nodiscard]] QColor wallColor() const noexcept;
     void setWallColor(QColor color);
 
-    [[nodiscard]] bool brightnessEnabled() const noexcept;
-    void setBrightnessEnabled(bool value);
+    // Scales the sampled color on its way to one device. 1.0 leaves it alone; above 1.0 brightens
+    // and clips, which is how screen sync apps reach full output on mid-bright content.
+    static constexpr float maxBrightness = 2.0f;
 
-    [[nodiscard]] float brightness() const noexcept;
-    void setBrightness(float value);
+    [[nodiscard]] float brightness(const std::string &location) const;
+    void setBrightness(const std::string &location, float value);
 
     // The whole configuration, as written to the settings file and stored in an OpenRGB profile.
     [[nodiscard]] nlohmann::json toJson() const;
@@ -106,6 +107,7 @@ signals:
 private:
     using RegionMap     = std::unordered_map<std::string, LedRange>;
     using ZonePartsMap  = std::unordered_map<std::string, std::vector<ZonePart>>; // key: "location|zoneName"
+    using BrightnessMap = std::unordered_map<std::string, float>;
 
     filesystem::path settingsFile;
 
@@ -135,8 +137,7 @@ private:
     float saturationBoostValue        = 1.0f;
     QColor wallColorValue             = Qt::white;
 
-    bool  brightnessEnabledValue = false;
-    float brightnessValue        = 1.0f;
+    BrightnessMap brightnessLevels;
 
     void sync();
 

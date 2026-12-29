@@ -1,10 +1,13 @@
 #include <algorithm>
+#include <cmath>
 
 #include <QFormLayout>
 #include <QComboBox>
 #include <QCheckBox>
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QRadioButton>
+#include <QSlider>
 #include <QSpinBox>
 #include <QPushButton>
 
@@ -44,6 +47,35 @@ RegionsWidget::RegionsWidget(OpenRGBPluginAPIInterface *pluginInterface, Setting
             this->settings.setCoolWhiteCompensation(currentLocation, checked);
     });
     mainLayout->addWidget(coolWhiteCheck);
+
+    // Brightness row, in percent of the sampled color
+    const auto brightnessLayout = new QHBoxLayout{};
+
+    brightnessLabel = new QLabel{"Brightness"};
+    brightnessLabel->setEnabled(false);
+    brightnessLayout->addWidget(brightnessLabel);
+
+    brightnessValue = new QLabel{};
+    brightnessValue->setMinimumWidth(45);
+    brightnessLayout->addWidget(brightnessValue);
+
+    brightnessSlider = new QSlider{Qt::Horizontal};
+    brightnessSlider->setRange(0, static_cast<int>(Settings::maxBrightness * 100.0f));
+    brightnessSlider->setValue(100);
+    brightnessSlider->setEnabled(false);
+    brightnessSlider->setToolTip("Scales the sampled color before it reaches this device. "
+                                 "Above 100% the color is brightened and clipped at full scale.");
+    connect(brightnessSlider, &QSlider::valueChanged, this, [this](int value) {
+        brightnessValue->setText(QString("%1%").arg(value));
+
+        if (!currentLocation.empty())
+            this->settings.setBrightness(currentLocation, static_cast<float>(value) / 100.0f);
+    });
+    brightnessLayout->addWidget(brightnessSlider);
+
+    brightnessValue->setText("100%");
+
+    mainLayout->addLayout(brightnessLayout);
 
     // Standard mapping container
     standardContainer = new QWidget{};
@@ -147,6 +179,16 @@ void RegionsWidget::selectController(const QString &location)
         const QSignalBlocker b3{coolWhiteCheck};
         coolWhiteCheck->setEnabled(!currentLocation.empty());
         coolWhiteCheck->setChecked(settings.compensateCoolWhite(currentLocation));
+    }
+
+    {
+        const QSignalBlocker b4{brightnessSlider};
+        const auto percent = static_cast<int>(std::lround(settings.brightness(currentLocation) * 100.0f));
+
+        brightnessSlider->setEnabled(!currentLocation.empty());
+        brightnessSlider->setValue(percent);
+        brightnessLabel->setEnabled(!currentLocation.empty());
+        brightnessValue->setText(QString("%1%").arg(percent));
     }
 
     {

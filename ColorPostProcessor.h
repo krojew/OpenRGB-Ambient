@@ -75,20 +75,22 @@ struct SaturatingColorPostProcessor
 template<ColorPostProcessor Inner>
 struct BrightnessColorPostProcessor
 {
-    float brightness;  // [0.0, 1.0]; 1.0 = full brightness, 0.0 = off
+    float brightness;  // [0.0, 2.0]; 1.0 leaves the sample alone, above 1.0 brightens and clips
     Inner inner;
 
     // The incoming sample is scaled, not the result. The result is also the previous frame that
     // the smoothing stage reads back, so scaling it would re-apply the factor on every frame and
     // settle far below the requested brightness - at weight 0.09 and brightness 0.42, on 14
     // instead of 107.
+    //
+    // Each channel is clamped before narrowing: a factor above 1.0 takes bright samples past 255,
+    // and converting those to uchar directly is undefined.
     [[nodiscard]] inline RGBColor process(uchar red, uchar green, uchar blue, RGBColor previous) const noexcept {
-        return inner.process(
-                static_cast<uchar>(red * brightness),
-                static_cast<uchar>(green * brightness),
-                static_cast<uchar>(blue * brightness),
-                previous
-        );
+        const auto scale = [this](uchar channel) -> uchar {
+            return static_cast<uchar>(std::clamp(channel * brightness, 0.0f, 255.0f));
+        };
+
+        return inner.process(scale(red), scale(green), scale(blue), previous);
     }
 };
 

@@ -8,7 +8,9 @@
 class OpenRGBPluginAPIInterface;
 class QCheckBox;
 class QFormLayout;
+class QLabel;
 class QRadioButton;
+class QSlider;
 class RegionWidget;
 class Settings;
 
@@ -40,6 +42,9 @@ private:
     QRadioButton *standardRadio     = nullptr;
     QRadioButton *zoneRadio         = nullptr;
     QCheckBox   *coolWhiteCheck    = nullptr;
+    QLabel      *brightnessLabel   = nullptr;
+    QLabel      *brightnessValue   = nullptr;
+    QSlider     *brightnessSlider  = nullptr;
     QWidget     *standardContainer = nullptr;
     QWidget     *zoneContainer     = nullptr;
     QWidget     *zonesContainer    = nullptr;

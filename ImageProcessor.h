@@ -1,6 +1,7 @@
 #ifndef OPENRGB_AMBIENT_IMAGEPROCESSOR_H
 #define OPENRGB_AMBIENT_IMAGEPROCESSOR_H
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <string>
@@ -63,51 +64,54 @@ public:
             // keeps min(from, to) + length within the color buffer whatever the file holds;
             // overlapping ranges stay legal and simply write the shared LEDs more than once.
             // A range running backwards keeps its span and drives the strip the other way round.
-            , rightRange{rightRange.clampedTo(totalLeds)}
-            , leftRange{leftRange.clampedTo(totalLeds)}
-            , bottomRange{bottomRange.clampedTo(totalLeds)}
-            , topRange{topRange.clampedTo(totalLeds)}
-            , topSdrProcessor{topRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, topRange.isReversed()}
-            , bottomSdrProcessor{bottomRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, bottomRange.isReversed()}
-            , leftSdrProcessor{leftRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, leftRange.isReversed()}
-            , rightSdrProcessor{rightRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, rightRange.isReversed()}
-            , topTenBitProcessor{topRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, topRange.isReversed()}
-            , bottomTenBitProcessor{bottomRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, bottomRange.isReversed()}
-            , leftTenBitProcessor{leftRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, leftRange.isReversed()}
-            , rightTenBitProcessor{rightRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, rightRange.isReversed()}
-            , topScRgbProcessor{topRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, topRange.isReversed()}
-            , bottomScRgbProcessor{bottomRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, bottomRange.isReversed()}
-            , leftScRgbProcessor{leftRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, leftRange.isReversed()}
-            , rightScRgbProcessor{rightRange.clampedTo(totalLeds).getLength(), colorFactors, colorPostProcessor, rightRange.isReversed()}
+            // A remapped range samples the edge into part of its length only, so the processor
+            // behind it takes the length of that section rather than of the whole range.
+            , topSpan{topRange.clampedTo(totalLeds).sampledSpan()}
+            , bottomSpan{bottomRange.clampedTo(totalLeds).sampledSpan()}
+            , leftSpan{leftRange.clampedTo(totalLeds).sampledSpan()}
+            , rightSpan{rightRange.clampedTo(totalLeds).sampledSpan()}
+            , topSdrProcessor{topSpan.length, colorFactors, colorPostProcessor, topRange.isReversed()}
+            , bottomSdrProcessor{bottomSpan.length, colorFactors, colorPostProcessor, bottomRange.isReversed()}
+            , leftSdrProcessor{leftSpan.length, colorFactors, colorPostProcessor, leftRange.isReversed()}
+            , rightSdrProcessor{rightSpan.length, colorFactors, colorPostProcessor, rightRange.isReversed()}
+            , topTenBitProcessor{topSpan.length, colorFactors, colorPostProcessor, topRange.isReversed()}
+            , bottomTenBitProcessor{bottomSpan.length, colorFactors, colorPostProcessor, bottomRange.isReversed()}
+            , leftTenBitProcessor{leftSpan.length, colorFactors, colorPostProcessor, leftRange.isReversed()}
+            , rightTenBitProcessor{rightSpan.length, colorFactors, colorPostProcessor, rightRange.isReversed()}
+            , topScRgbProcessor{topSpan.length, colorFactors, colorPostProcessor, topRange.isReversed()}
+            , bottomScRgbProcessor{bottomSpan.length, colorFactors, colorPostProcessor, bottomRange.isReversed()}
+            , leftScRgbProcessor{leftSpan.length, colorFactors, colorPostProcessor, leftRange.isReversed()}
+            , rightScRgbProcessor{rightSpan.length, colorFactors, colorPostProcessor, rightRange.isReversed()}
             , colors(static_cast<std::size_t>(std::max(totalLeds, 0)))
             , useZoneMapping{useZoneMapping}
     {
         for (const auto &zoneMapping : zoneMappings)
         {
             const auto z = ZoneLedRange{zoneMapping.range.clampedTo(totalLeds), zoneMapping.region, zoneMapping.reversed};
-            const auto len = z.range.getLength();
+            const auto span = z.range.sampledSpan();
+            const auto len = span.length;
             switch (z.region)
             {
                 case ScreenRegion::Top:
-                    topZoneRanges.push_back(z.range);
+                    topZoneSpans.push_back(span);
                     topSdrZoneProcs.emplace_back(len, colorFactors, colorPostProcessor, z.reversed);
                     topTenBitZoneProcs.emplace_back(len, colorFactors, colorPostProcessor, z.reversed);
                     topScRgbZoneProcs.emplace_back(len, colorFactors, colorPostProcessor, z.reversed);
                     break;
                 case ScreenRegion::Bottom:
-                    bottomZoneRanges.push_back(z.range);
+                    bottomZoneSpans.push_back(span);
                     bottomSdrZoneProcs.emplace_back(len, colorFactors, colorPostProcessor, z.reversed);
                     bottomTenBitZoneProcs.emplace_back(len, colorFactors, colorPostProcessor, z.reversed);
                     bottomScRgbZoneProcs.emplace_back(len, colorFactors, colorPostProcessor, z.reversed);
                     break;
                 case ScreenRegion::Left:
-                    leftZoneRanges.push_back(z.range);
+                    leftZoneSpans.push_back(span);
                     leftSdrZoneProcs.emplace_back(len, colorFactors, colorPostProcessor, z.reversed);
                     leftTenBitZoneProcs.emplace_back(len, colorFactors, colorPostProcessor, z.reversed);
                     leftScRgbZoneProcs.emplace_back(len, colorFactors, colorPostProcessor, z.reversed);
                     break;
                 case ScreenRegion::Right:
-                    rightZoneRanges.push_back(z.range);
+                    rightZoneSpans.push_back(span);
                     rightSdrZoneProcs.emplace_back(len, colorFactors, colorPostProcessor, z.reversed);
                     rightTenBitZoneProcs.emplace_back(len, colorFactors, colorPostProcessor, z.reversed);
                     rightScRgbZoneProcs.emplace_back(len, colorFactors, colorPostProcessor, z.reversed);
@@ -125,23 +129,24 @@ public:
 
         if (!useZoneMapping)
         {
-            topSdrProcessor.processRegion(colors.data() + regionStart(topRange), data, width, sampleHeight, stridePixels);
-            bottomSdrProcessor.processRegion(colors.data() + regionStart(bottomRange), data + 4 * stridePixels * (height - sampleHeight), width, sampleHeight, stridePixels);
-            leftSdrProcessor.processRegion(colors.data() + regionStart(leftRange), data, sampleWidth, height, 0, stridePixels);
-            rightSdrProcessor.processRegion(colors.data() + regionStart(rightRange), data, sampleWidth, height, width - sampleWidth, stridePixels);
+            topSdrProcessor.processRegion(sampleStart(topSpan), data, width, sampleHeight, stridePixels);
+            bottomSdrProcessor.processRegion(sampleStart(bottomSpan), data + 4 * stridePixels * (height - sampleHeight), width, sampleHeight, stridePixels);
+            leftSdrProcessor.processRegion(sampleStart(leftSpan), data, sampleWidth, height, 0, stridePixels);
+            rightSdrProcessor.processRegion(sampleStart(rightSpan), data, sampleWidth, height, width - sampleWidth, stridePixels);
         }
         else
         {
-            for (auto i = 0u; i < topZoneRanges.size(); ++i)
-                topSdrZoneProcs[i].processRegion(colors.data() + regionStart(topZoneRanges[i]), data, width, sampleHeight, stridePixels);
-            for (auto i = 0u; i < bottomZoneRanges.size(); ++i)
-                bottomSdrZoneProcs[i].processRegion(colors.data() + regionStart(bottomZoneRanges[i]), data + 4 * stridePixels * (height - sampleHeight), width, sampleHeight, stridePixels);
-            for (auto i = 0u; i < leftZoneRanges.size(); ++i)
-                leftSdrZoneProcs[i].processRegion(colors.data() + regionStart(leftZoneRanges[i]), data, sampleWidth, height, 0, stridePixels);
-            for (auto i = 0u; i < rightZoneRanges.size(); ++i)
-                rightSdrZoneProcs[i].processRegion(colors.data() + regionStart(rightZoneRanges[i]), data, sampleWidth, height, width - sampleWidth, stridePixels);
+            for (auto i = 0u; i < topZoneSpans.size(); ++i)
+                topSdrZoneProcs[i].processRegion(sampleStart(topZoneSpans[i]), data, width, sampleHeight, stridePixels);
+            for (auto i = 0u; i < bottomZoneSpans.size(); ++i)
+                bottomSdrZoneProcs[i].processRegion(sampleStart(bottomZoneSpans[i]), data + 4 * stridePixels * (height - sampleHeight), width, sampleHeight, stridePixels);
+            for (auto i = 0u; i < leftZoneSpans.size(); ++i)
+                leftSdrZoneProcs[i].processRegion(sampleStart(leftZoneSpans[i]), data, sampleWidth, height, 0, stridePixels);
+            for (auto i = 0u; i < rightZoneSpans.size(); ++i)
+                rightSdrZoneProcs[i].processRegion(sampleStart(rightZoneSpans[i]), data, sampleWidth, height, width - sampleWidth, stridePixels);
         }
 
+        repeatSampledEnds();
         postColors();
     }
 
@@ -152,23 +157,24 @@ public:
 
         if (!useZoneMapping)
         {
-            topTenBitProcessor.processRegion(colors.data() + regionStart(topRange), data, width, sampleHeight, stridePixels);
-            bottomTenBitProcessor.processRegion(colors.data() + regionStart(bottomRange), data + stridePixels * (height - sampleHeight), width, sampleHeight, stridePixels);
-            leftTenBitProcessor.processRegion(colors.data() + regionStart(leftRange), data, sampleWidth, height, 0, stridePixels);
-            rightTenBitProcessor.processRegion(colors.data() + regionStart(rightRange), data, sampleWidth, height, width - sampleWidth, stridePixels);
+            topTenBitProcessor.processRegion(sampleStart(topSpan), data, width, sampleHeight, stridePixels);
+            bottomTenBitProcessor.processRegion(sampleStart(bottomSpan), data + stridePixels * (height - sampleHeight), width, sampleHeight, stridePixels);
+            leftTenBitProcessor.processRegion(sampleStart(leftSpan), data, sampleWidth, height, 0, stridePixels);
+            rightTenBitProcessor.processRegion(sampleStart(rightSpan), data, sampleWidth, height, width - sampleWidth, stridePixels);
         }
         else
         {
-            for (auto i = 0u; i < topZoneRanges.size(); ++i)
-                topTenBitZoneProcs[i].processRegion(colors.data() + regionStart(topZoneRanges[i]), data, width, sampleHeight, stridePixels);
-            for (auto i = 0u; i < bottomZoneRanges.size(); ++i)
-                bottomTenBitZoneProcs[i].processRegion(colors.data() + regionStart(bottomZoneRanges[i]), data + stridePixels * (height - sampleHeight), width, sampleHeight, stridePixels);
-            for (auto i = 0u; i < leftZoneRanges.size(); ++i)
-                leftTenBitZoneProcs[i].processRegion(colors.data() + regionStart(leftZoneRanges[i]), data, sampleWidth, height, 0, stridePixels);
-            for (auto i = 0u; i < rightZoneRanges.size(); ++i)
-                rightTenBitZoneProcs[i].processRegion(colors.data() + regionStart(rightZoneRanges[i]), data, sampleWidth, height, width - sampleWidth, stridePixels);
+            for (auto i = 0u; i < topZoneSpans.size(); ++i)
+                topTenBitZoneProcs[i].processRegion(sampleStart(topZoneSpans[i]), data, width, sampleHeight, stridePixels);
+            for (auto i = 0u; i < bottomZoneSpans.size(); ++i)
+                bottomTenBitZoneProcs[i].processRegion(sampleStart(bottomZoneSpans[i]), data + stridePixels * (height - sampleHeight), width, sampleHeight, stridePixels);
+            for (auto i = 0u; i < leftZoneSpans.size(); ++i)
+                leftTenBitZoneProcs[i].processRegion(sampleStart(leftZoneSpans[i]), data, sampleWidth, height, 0, stridePixels);
+            for (auto i = 0u; i < rightZoneSpans.size(); ++i)
+                rightTenBitZoneProcs[i].processRegion(sampleStart(rightZoneSpans[i]), data, sampleWidth, height, width - sampleWidth, stridePixels);
         }
 
+        repeatSampledEnds();
         postColors();
     }
 
@@ -182,30 +188,70 @@ public:
 
         if (!useZoneMapping)
         {
-            topScRgbProcessor.processRegion(colors.data() + regionStart(topRange), data, width, sampleHeight, stridePixels, whiteScale);
-            bottomScRgbProcessor.processRegion(colors.data() + regionStart(bottomRange), bottomData, width, sampleHeight, stridePixels, whiteScale);
-            leftScRgbProcessor.processRegion(colors.data() + regionStart(leftRange), data, sampleWidth, height, 0, stridePixels, whiteScale);
-            rightScRgbProcessor.processRegion(colors.data() + regionStart(rightRange), data, sampleWidth, height, width - sampleWidth, stridePixels, whiteScale);
+            topScRgbProcessor.processRegion(sampleStart(topSpan), data, width, sampleHeight, stridePixels, whiteScale);
+            bottomScRgbProcessor.processRegion(sampleStart(bottomSpan), bottomData, width, sampleHeight, stridePixels, whiteScale);
+            leftScRgbProcessor.processRegion(sampleStart(leftSpan), data, sampleWidth, height, 0, stridePixels, whiteScale);
+            rightScRgbProcessor.processRegion(sampleStart(rightSpan), data, sampleWidth, height, width - sampleWidth, stridePixels, whiteScale);
         }
         else
         {
-            for (auto i = 0u; i < topZoneRanges.size(); ++i)
-                topScRgbZoneProcs[i].processRegion(colors.data() + regionStart(topZoneRanges[i]), data, width, sampleHeight, stridePixels, whiteScale);
-            for (auto i = 0u; i < bottomZoneRanges.size(); ++i)
-                bottomScRgbZoneProcs[i].processRegion(colors.data() + regionStart(bottomZoneRanges[i]), bottomData, width, sampleHeight, stridePixels, whiteScale);
-            for (auto i = 0u; i < leftZoneRanges.size(); ++i)
-                leftScRgbZoneProcs[i].processRegion(colors.data() + regionStart(leftZoneRanges[i]), data, sampleWidth, height, 0, stridePixels, whiteScale);
-            for (auto i = 0u; i < rightZoneRanges.size(); ++i)
-                rightScRgbZoneProcs[i].processRegion(colors.data() + regionStart(rightZoneRanges[i]), data, sampleWidth, height, width - sampleWidth, stridePixels, whiteScale);
+            for (auto i = 0u; i < topZoneSpans.size(); ++i)
+                topScRgbZoneProcs[i].processRegion(sampleStart(topZoneSpans[i]), data, width, sampleHeight, stridePixels, whiteScale);
+            for (auto i = 0u; i < bottomZoneSpans.size(); ++i)
+                bottomScRgbZoneProcs[i].processRegion(sampleStart(bottomZoneSpans[i]), bottomData, width, sampleHeight, stridePixels, whiteScale);
+            for (auto i = 0u; i < leftZoneSpans.size(); ++i)
+                leftScRgbZoneProcs[i].processRegion(sampleStart(leftZoneSpans[i]), data, sampleWidth, height, 0, stridePixels, whiteScale);
+            for (auto i = 0u; i < rightZoneSpans.size(); ++i)
+                rightScRgbZoneProcs[i].processRegion(sampleStart(rightZoneSpans[i]), data, sampleWidth, height, width - sampleWidth, stridePixels, whiteScale);
         }
 
+        repeatSampledEnds();
         postColors();
     }
 
 private:
-    static int regionStart(const LedRange &range) noexcept
+    // The first LED the screen is sampled into, which is where the region processor starts writing.
+    RGBColor *sampleStart(const LedSpan &span) noexcept
     {
-        return std::min(range.from, range.to);
+        return colors.data() + span.start + span.lead;
+    }
+
+    // The LEDs a remapped range leaves outside its sampled section take the color at the near end
+    // of that section, so the whole range stays lit.
+    void repeatSampledEnds(const LedSpan &span)
+    {
+        if (span.length <= 0)
+        {
+            return;
+        }
+
+        auto *const first   = colors.data() + span.start;
+        auto *const sampled = first + span.lead;
+
+        std::fill(first, sampled, *sampled);
+        std::fill(sampled + span.length, sampled + span.length + span.trail, sampled[span.length - 1]);
+    }
+
+    void repeatSampledEnds()
+    {
+        if (!useZoneMapping)
+        {
+            repeatSampledEnds(topSpan);
+            repeatSampledEnds(bottomSpan);
+            repeatSampledEnds(leftSpan);
+            repeatSampledEnds(rightSpan);
+
+            return;
+        }
+
+        for (const auto &span : topZoneSpans)
+            repeatSampledEnds(span);
+        for (const auto &span : bottomZoneSpans)
+            repeatSampledEnds(span);
+        for (const auto &span : leftZoneSpans)
+            repeatSampledEnds(span);
+        for (const auto &span : rightZoneSpans)
+            repeatSampledEnds(span);
     }
 
     void postColors()
@@ -238,10 +284,10 @@ private:
     std::chrono::steady_clock::time_point nextSend;
     bool useZoneMapping = false;
 
-    LedRange topRange;
-    LedRange bottomRange;
-    LedRange leftRange;
-    LedRange rightRange;
+    LedSpan topSpan;
+    LedSpan bottomSpan;
+    LedSpan leftSpan;
+    LedSpan rightSpan;
 
     SdrHorizontalRegionProcessor<CPP> topSdrProcessor;
     SdrHorizontalRegionProcessor<CPP> bottomSdrProcessor;
@@ -258,10 +304,10 @@ private:
     ScRgbVerticalRegionProcessor<CPP> leftScRgbProcessor;
     ScRgbVerticalRegionProcessor<CPP> rightScRgbProcessor;
 
-    std::vector<LedRange> topZoneRanges;
-    std::vector<LedRange> bottomZoneRanges;
-    std::vector<LedRange> leftZoneRanges;
-    std::vector<LedRange> rightZoneRanges;
+    std::vector<LedSpan> topZoneSpans;
+    std::vector<LedSpan> bottomZoneSpans;
+    std::vector<LedSpan> leftZoneSpans;
+    std::vector<LedSpan> rightZoneSpans;
 
     std::vector<SdrHorizontalRegionProcessor<CPP>> topSdrZoneProcs;
     std::vector<SdrHorizontalRegionProcessor<CPP>> bottomSdrZoneProcs;

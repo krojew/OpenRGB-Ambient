@@ -5,6 +5,8 @@
 
 #include <QWidget>
 
+#include "LedRange.h"
+
 class OpenRGBPluginAPIInterface;
 class QCheckBox;
 class QFormLayout;
@@ -53,7 +55,7 @@ private:
     QWidget     *zonesContainer    = nullptr;
     QFormLayout *zonesLayout       = nullptr;
 
-    void showCurrentLeds(int from, int to);
+    void showCurrentLeds(const LedRange &range);
     void clearCurrentLeds();
     void rebuildZoneRows();
 };

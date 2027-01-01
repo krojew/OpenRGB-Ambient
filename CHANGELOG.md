@@ -1,3 +1,11 @@
+# [4.3.0]
+
+* A screen edge can be remapped onto part of its LED range in standard mapping. Turning "Remap"
+  on adds a second pair of sliders that pick the section the edge is spread across, and the LEDs
+  of the range on either side of that section repeat the color at its ends. The section carries
+  the same picture it would if it were the whole range, so remapping is a way to keep a strip
+  lit end to end while the screen only reaches the part of it that faces the wall.
+
 # [4.2.0]
 
 * The number of frames per second sent to a device can be capped per device. Network fixtures

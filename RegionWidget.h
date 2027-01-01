@@ -7,6 +7,9 @@
 
 #include <QWidget>
 
+#include "LedRange.h"
+
+class QCheckBox;
 class QSlider;
 
 class RegionWidget
@@ -18,15 +21,24 @@ public:
     explicit RegionWidget(QWidget *parent = nullptr);
     ~RegionWidget() override = default;
 
-    void setConfiguration(int max, int from, int to);
+    void setConfiguration(int max, const LedRange &range);
 
 signals:
-    void regionChanged(int from, int to);
+    void regionChanged(const LedRange &range);
     void adjustmentFinished();
 
 private:
-    QSlider *fromSlider = nullptr;
-    QSlider *toSlider = nullptr;
+    QSlider   *fromSlider        = nullptr;
+    QSlider   *toSlider          = nullptr;
+    QCheckBox *remapCheck        = nullptr;
+    QSlider   *sampledFromSlider = nullptr;
+    QSlider   *sampledToSlider   = nullptr;
+
+    [[nodiscard]] LedRange currentRange() const;
+
+    // Keeps the sampled section inside the range it belongs to, without announcing the values it
+    // brings in: the caller emits one change covering the whole range.
+    void boundSampledSliders();
 };
 
 #endif //OPENRGB_AMBIENT_REGIONWIDGET_H

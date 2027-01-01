@@ -106,12 +106,12 @@ RegionsWidget::RegionsWidget(OpenRGBPluginAPIInterface *pluginInterface, Setting
     const auto standardLayout = new QFormLayout{standardContainer};
 
     top = new RegionWidget{};
-    connect(top, &RegionWidget::regionChanged, this, [this](auto from, auto to) {
+    connect(top, &RegionWidget::regionChanged, this, [this](const LedRange &range) {
         if (!currentLocation.empty())
         {
-            this->settings.setTopRegion(currentLocation, {from, to});
+            this->settings.setTopRegion(currentLocation, range);
             if (!preview)
-                showCurrentLeds(from, to);
+                showCurrentLeds(range);
         }
     });
     connect(top, &RegionWidget::adjustmentFinished, this, [this]() {
@@ -121,12 +121,12 @@ RegionsWidget::RegionsWidget(OpenRGBPluginAPIInterface *pluginInterface, Setting
     standardLayout->addRow("Top", top);
 
     bottom = new RegionWidget{};
-    connect(bottom, &RegionWidget::regionChanged, this, [this](auto from, auto to) {
+    connect(bottom, &RegionWidget::regionChanged, this, [this](const LedRange &range) {
         if (!currentLocation.empty())
         {
-            this->settings.setBottomRegion(currentLocation, {from, to});
+            this->settings.setBottomRegion(currentLocation, range);
             if (!preview)
-                showCurrentLeds(from, to);
+                showCurrentLeds(range);
         }
     });
     connect(bottom, &RegionWidget::adjustmentFinished, this, [this]() {
@@ -136,12 +136,12 @@ RegionsWidget::RegionsWidget(OpenRGBPluginAPIInterface *pluginInterface, Setting
     standardLayout->addRow("Bottom", bottom);
 
     right = new RegionWidget{};
-    connect(right, &RegionWidget::regionChanged, this, [this](auto from, auto to) {
+    connect(right, &RegionWidget::regionChanged, this, [this](const LedRange &range) {
         if (!currentLocation.empty())
         {
-            this->settings.setRightRegion(currentLocation, {from, to});
+            this->settings.setRightRegion(currentLocation, range);
             if (!preview)
-                showCurrentLeds(from, to);
+                showCurrentLeds(range);
         }
     });
     connect(right, &RegionWidget::adjustmentFinished, this, [this]() {
@@ -151,12 +151,12 @@ RegionsWidget::RegionsWidget(OpenRGBPluginAPIInterface *pluginInterface, Setting
     standardLayout->addRow("Right", right);
 
     left = new RegionWidget{};
-    connect(left, &RegionWidget::regionChanged, this, [this](auto from, auto to) {
+    connect(left, &RegionWidget::regionChanged, this, [this](const LedRange &range) {
         if (!currentLocation.empty())
         {
-            this->settings.setLeftRegion(currentLocation, {from, to});
+            this->settings.setLeftRegion(currentLocation, range);
             if (!preview)
-                showCurrentLeds(from, to);
+                showCurrentLeds(range);
         }
     });
     connect(left, &RegionWidget::adjustmentFinished, this, [this]() {
@@ -236,10 +236,10 @@ void RegionsWidget::selectController(const QString &location)
 
     if (controller == std::end(controllers))
     {
-        top->setConfiguration(0, 0, 0);
-        bottom->setConfiguration(0, 0, 0);
-        right->setConfiguration(0, 0, 0);
-        left->setConfiguration(0, 0, 0);
+        top->setConfiguration(0, {});
+        bottom->setConfiguration(0, {});
+        right->setConfiguration(0, {});
+        left->setConfiguration(0, {});
 
         rebuildZoneRows();
         return;
@@ -252,15 +252,15 @@ void RegionsWidget::selectController(const QString &location)
 
     const auto max = static_cast<int>((*controller)->GetLEDCount()) + 1;
 
-    top->setConfiguration(max, topRange.from, topRange.to);
-    bottom->setConfiguration(max, bottomRange.from, bottomRange.to);
-    right->setConfiguration(max, rightRange.from, rightRange.to);
-    left->setConfiguration(max, leftRange.from, leftRange.to);
+    top->setConfiguration(max, topRange);
+    bottom->setConfiguration(max, bottomRange);
+    right->setConfiguration(max, rightRange);
+    left->setConfiguration(max, leftRange);
 
     rebuildZoneRows();
 }
 
-void RegionsWidget::showCurrentLeds(int from, int to)
+void RegionsWidget::showCurrentLeds(const LedRange &range)
 {
     const auto &controllers = pluginInterface->GetRGBControllers();
     const auto controller = std::ranges::find_if(controllers, [&](auto controller) {
@@ -270,19 +270,25 @@ void RegionsWidget::showCurrentLeds(int from, int to)
     if (controller == std::end(controllers))
         return;
 
-    const auto realFrom = std::min(from, to);
-    const auto realTo = std::max(from, to);
+    const auto len = static_cast<int>((*controller)->GetLEDCount());
+    const auto span = range.clampedTo(len).sampledSpan();
 
-    const auto len = (*controller)->GetLEDCount();
-
-    for (auto i = 0; i < realFrom; ++i)
+    for (auto i = 0; i < len; ++i)
         (*controller)->SetColor(i, 0);
 
-    for (auto i = realFrom; i < realTo; ++i)
+    // The section the screen is sampled into is lit fully and the LEDs that repeat its end colors
+    // are dimmed, so a remapped range can be told apart from a plain one on the strip itself.
+    const auto sampledStart = span.start + span.lead;
+    const auto sampledEnd   = sampledStart + span.length;
+
+    for (auto i = span.start; i < sampledStart; ++i)
+        (*controller)->SetColor(i, ToRGBColor(40, 40, 40));
+
+    for (auto i = sampledStart; i < sampledEnd; ++i)
         (*controller)->SetColor(i, ToRGBColor(255, 255, 255));
 
-    for (auto i = realTo; i < len; ++i)
-        (*controller)->SetColor(i, 0);
+    for (auto i = sampledEnd; i < sampledEnd + span.trail; ++i)
+        (*controller)->SetColor(i, ToRGBColor(40, 40, 40));
 
     (*controller)->UpdateLEDs();
 }

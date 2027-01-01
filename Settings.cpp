@@ -163,7 +163,16 @@ namespace
 
         for (const auto &[location, range] : regions)
         {
-            result[location] = {range.from, range.to};
+            // A remapped range carries the section it is sampled into as two further entries. One
+            // that is not stays the pair every version has written, and is read by every version.
+            if (range.remapped)
+            {
+                result[location] = {range.from, range.to, range.sampledFrom, range.sampledTo};
+            }
+            else
+            {
+                result[location] = {range.from, range.to};
+            }
         }
 
         return result;
@@ -182,7 +191,16 @@ namespace
         {
             if (value.is_array() && value.size() >= 2 && value[0].is_number_integer() && value[1].is_number_integer())
             {
-                regions[locationKey(location)] = LedRange{value[0].get<int>(), value[1].get<int>()};
+                auto range = LedRange{value[0].get<int>(), value[1].get<int>()};
+
+                if (value.size() >= 4 && value[2].is_number_integer() && value[3].is_number_integer())
+                {
+                    range.remapped = true;
+                    range.sampledFrom = value[2].get<int>();
+                    range.sampledTo = value[3].get<int>();
+                }
+
+                regions[locationKey(location)] = range;
             }
         }
     }
